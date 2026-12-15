@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WindowShare.Web/WindowShare.Web.csproj" />
+  </Folder>
+</Solution>

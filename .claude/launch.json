@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "windowshare-web",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "src/WindowShare.Web", "--urls", "http://0.0.0.0:5050"],
+      "port": 5050
+    }
+  ]
+}

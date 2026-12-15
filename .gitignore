@@ -1,0 +1,12 @@
+## .NET
+bin/
+obj/
+*.user
+
+## Rider / VS
+.vs/
+.idea/
+*.suo
+
+## Local runtime data
+appsettings.Development.json

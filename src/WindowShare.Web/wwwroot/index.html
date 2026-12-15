@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WindowShare</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="page">
+    <header class="page__header">
+      <h1>WindowShare</h1>
+      <p class="page__subtitle">Share files with any device on this network.</p>
+    </header>
+
+    <section id="dropzone" class="dropzone">
+      <input type="file" id="fileInput" multiple hidden />
+      <div class="dropzone__icon">&#8613;</div>
+      <p class="dropzone__text">Drag files here, or <button type="button" id="browseButton" class="link-button">browse</button></p>
+      <div id="uploadProgress" class="upload-progress" hidden>
+        <div class="upload-progress__bar"><div id="uploadProgressFill" class="upload-progress__fill"></div></div>
+        <span id="uploadProgressLabel"></span>
+      </div>
+    </section>
+
+    <section class="files">
+      <div class="files__header">
+        <h2>Shared files</h2>
+        <span id="fileCount" class="files__count"></span>
+      </div>
+      <ul id="fileList" class="file-list"></ul>
+      <p id="emptyState" class="empty-state" hidden>No files shared yet. Upload one above.</p>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
