@@ -1,5 +1,7 @@
 # WindowShare
 
+[![GitHub](https://img.shields.io/badge/GitHub-Ali7med%2Fserver--file--share-181717?logo=github&logoColor=white)](https://github.com/Ali7med/server-file-share)
+
 A small web app that shares files over your LAN. Run it on a Windows PC, then open the
 printed URL from any device on the same network — phone, laptop, tablet — to upload or
 download files. No app install needed on the other devices, just a browser.
