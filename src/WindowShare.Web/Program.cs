@@ -17,13 +17,24 @@ builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(optio
     options.MultipartBodyLengthLimit = long.MaxValue;
 });
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = null);
+builder.Services.AddCors(options =>
+    options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
 
 var app = builder.Build();
 
+app.UseCors();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapGet("/api/files", (ShareStore store) => Results.Ok(store.List()));
+
+// Raw-body upload for scripts/other programs: PUT the file bytes directly, no multipart needed.
+// e.g. curl -T myfile.zip http://<host>:<port>/api/upload/myfile.zip
+app.MapPut("/api/upload/{fileName}", async (string fileName, HttpRequest request, ShareStore store) =>
+{
+    var saved = await store.SaveAsync(fileName, request.Body);
+    return Results.Ok(new { name = saved, url = $"/download/{Uri.EscapeDataString(saved)}" });
+});
 
 app.MapGet("/download/{fileName}", (string fileName, ShareStore store) =>
 {
@@ -58,7 +69,10 @@ app.MapPost("/api/upload", async (HttpRequest request, ShareStore store) =>
         saved.Add(savedName);
     }
 
-    return Results.Ok(new { saved });
+    return Results.Ok(new
+    {
+        saved = saved.Select(name => new { name, url = $"/download/{Uri.EscapeDataString(name)}" })
+    });
 });
 
 app.MapDelete("/api/files/{fileName}", (string fileName, ShareStore store) =>
@@ -135,7 +149,7 @@ sealed class ShareStore(string rootFolder)
         Directory.EnumerateFiles(RootFolder)
             .Select(path => new FileInfo(path))
             .OrderByDescending(info => info.LastWriteTimeUtc)
-            .Select(info => new FileEntry(info.Name, info.Length, info.LastWriteTimeUtc))
+            .Select(info => new FileEntry(info.Name, info.Length, info.LastWriteTimeUtc, $"/download/{Uri.EscapeDataString(info.Name)}"))
             .ToList();
 
     public async Task<string> SaveAsync(string requestedName, Stream content)
@@ -194,4 +208,4 @@ sealed class ShareStore(string rootFolder)
     }
 }
 
-sealed record FileEntry(string Name, long Size, DateTime ModifiedUtc);
+sealed record FileEntry(string Name, long Size, DateTime ModifiedUtc, string Url);

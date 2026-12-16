@@ -29,6 +29,37 @@ router to upload and download files.
 - `--folder "D:\Some\Folder"` — change where shared files are stored (default:
   `Documents\WindowShare`).
 
+## API
+
+Other programs/scripts can use the share directly over HTTP — CORS is open, so this also
+works from browser-based apps on another origin.
+
+| Action | Request |
+| --- | --- |
+| List files | `GET /api/files` → `[{ "name", "size", "modifiedUtc", "url" }, ...]` |
+| Download a file | `GET /download/{fileName}` |
+| Upload (raw body, simplest for scripts) | `PUT /api/upload/{fileName}` with the file bytes as the body |
+| Upload (multipart, what the web UI uses) | `POST /api/upload` with one or more `file` form fields |
+| Delete a file | `DELETE /api/files/{fileName}` |
+
+Examples (replace the host/port with yours):
+
+```powershell
+# Upload
+Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5050/api/upload/report.pdf" -InFile "C:\report.pdf"
+
+# List
+Invoke-RestMethod -Uri "http://192.168.1.23:5050/api/files"
+```
+
+```bash
+# Upload
+curl -T report.pdf http://192.168.1.23:5050/api/upload/report.pdf
+
+# Download
+curl -O http://192.168.1.23:5050/download/report.pdf
+```
+
 ## Notes
 
 - Files are stored unencrypted on disk and served to anyone who can reach the PC on the
