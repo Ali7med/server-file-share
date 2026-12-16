@@ -1,0 +1,153 @@
+# WindowShare — Documentation
+
+WindowShare is a small ASP.NET Core app that turns a Windows PC into a LAN file-sharing
+hub. Run it once, and any device on the same network — a phone, another computer, a
+script, another app — can upload and download files through a plain browser or a plain
+HTTP call. No client install, no account, no cloud.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [Running it](#running-it)
+- [Configuration](#configuration)
+- [Web UI](#web-ui)
+- [HTTP API](#http-api)
+- [Project layout](#project-layout)
+- [Security notes](#security-notes)
+- [Troubleshooting](#troubleshooting)
+
+## How it works
+
+WindowShare is a single ASP.NET Core minimal-API project (`WindowShare.Web`) hosted by
+Kestrel. On startup it:
+
+1. Picks a folder on disk to hold shared files (`ShareStore`) — created if missing.
+2. Binds Kestrel to `0.0.0.0` (all network interfaces), not just `localhost`, so other
+   devices on the LAN can reach it.
+3. Serves a small static web UI (`wwwroot/`) for browsing, uploading, and downloading
+   files.
+4. Exposes a plain JSON/HTTP API (see below) so other programs can use it without a
+   browser.
+5. Prints every usable address (localhost + each LAN IPv4 address) to the console, so
+   you know what to open on other devices.
+
+There's no database — the folder on disk *is* the state. `ShareStore` just lists,
+saves, resolves, and deletes files in that one folder, guarding against path traversal
+by always stripping requested names down to their bare file name
+(`Path.GetFileName`) before touching disk.
+
+## Running it
+
+```powershell
+dotnet run --project src/WindowShare.Web
+```
+
+or double-click [start.bat](start.bat), which builds, runs, quiets per-request log
+noise so the startup banner stays visible, and opens your browser to it automatically.
+
+The console prints something like:
+
+```
+Open one of these addresses on any device on this network:
+  http://localhost:5050   (this PC only)
+  http://192.168.1.23:5050
+```
+
+Open a `192.168.x.x` address from another device on the same Wi-Fi/router.
+
+## Configuration
+
+Passed as command-line arguments to the app (after `-- ` when using `dotnet run`):
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--port <n>` | `5050` via `.claude/launch.json`, `5000` otherwise | TCP port to listen on |
+| `--folder <path>` | `Documents\WindowShare` | Folder holding shared files |
+
+Example:
+
+```powershell
+dotnet run --project src/WindowShare.Web -- --port 8080 --folder "D:\Shared"
+```
+
+## Web UI
+
+`wwwroot/index.html` + `app.js` + `styles.css` — a single page, no build step, no
+framework:
+
+- Drag-and-drop (or click to browse) to upload; shows live progress.
+- Lists shared files with size, modified time, a download link, and a delete button.
+- Polls `/api/files` every 4 seconds so files uploaded from another device show up
+  without a manual refresh.
+
+## HTTP API
+
+CORS is open (`Access-Control-Allow-Origin: *`), so any program — a script, a CLI, a
+web app on another origin — can call these directly.
+
+| Action | Request | Response |
+| --- | --- | --- |
+| List files | `GET /api/files` | `[{ "name", "size", "modifiedUtc", "url" }, ...]` |
+| Download a file | `GET /download/{fileName}` | File bytes, `Content-Disposition: attachment` |
+| Upload (raw body) | `PUT /api/upload/{fileName}` with the file bytes as the body | `{ "name", "url" }` |
+| Upload (multipart) | `POST /api/upload` with one or more `file` form fields | `{ "saved": [{ "name", "url" }, ...] }` |
+| Delete a file | `DELETE /api/files/{fileName}` | `200 OK` or `404` |
+
+`PUT /api/upload/{fileName}` is the simplest path for scripts and other programs — no
+multipart encoding needed, just stream the bytes:
+
+```powershell
+Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5050/api/upload/report.pdf" -InFile "C:\report.pdf"
+```
+
+```bash
+curl -T report.pdf http://192.168.1.23:5050/api/upload/report.pdf
+curl -O http://192.168.1.23:5050/download/report.pdf
+```
+
+A name collision is never overwritten — `ShareStore` appends `" (1)"`, `" (2)"`, etc.
+to the file name until it finds one that doesn't exist yet, and returns the actual
+saved name in the response.
+
+## Project layout
+
+```
+windowShare/
+├── start.bat                     One-click build + run + open browser
+├── windowShare.slnx              Solution file
+└── src/WindowShare.Web/
+    ├── Program.cs                 Entire app: startup, ShareStore, API endpoints
+    ├── WindowShare.Web.csproj
+    └── wwwroot/                   Static web UI (index.html, app.js, styles.css)
+```
+
+Everything lives in `Program.cs` on purpose — this is a small, single-purpose utility,
+not a layered application. `ShareStore` is the one piece of state; everything else is
+routing.
+
+## Security notes
+
+- No authentication. Anyone who can reach the PC on the network can list, download,
+  upload, and delete files. Only run this on a network you trust (home, a closed
+  office LAN).
+- Files are stored unencrypted on disk, exactly as uploaded.
+- There is no per-file size limit (Kestrel's default 30 MB request-body cap is
+  disabled) and no quota — a well-meaning but very large upload is still possible.
+
+## Troubleshooting
+
+**"Request body too large" / HTTP 413 on upload**
+Already fixed — Kestrel's `MaxRequestBodySize` is set to unlimited in `Program.cs`. If
+you still see this, you're likely running an older build; rebuild (`dotnet build`).
+
+**Another device can't reach the LAN address**
+- Windows Firewall may be blocking it on first run — allow the app for *Private*
+  networks when prompted.
+- Confirm both devices are on the same Wi-Fi network/router (not, say, one on 5 GHz
+  guest Wi-Fi and the other on the main network).
+- The console only prints *up*, non-loopback IPv4 addresses; if none show up, check
+  `ipconfig` for the PC's actual LAN IP.
+
+**Can't rebuild — file is locked**
+A running instance (yours, in another terminal, or `start.bat`'s window) has the
+`.exe`/`.dll` open. Stop it (close the window or Ctrl+C) before rebuilding.

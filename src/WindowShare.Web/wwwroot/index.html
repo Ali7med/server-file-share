@@ -7,31 +7,53 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <main class="page">
-    <header class="page__header">
-      <h1>WindowShare</h1>
-      <p class="page__subtitle">Share files with any device on this network.</p>
+  <div class="frame">
+    <header class="frame__header">
+      <div class="frame__title">
+        <span id="statusDot" class="status-dot" title="Starting…"></span>
+        <h1>WindowShare</h1>
+      </div>
+      <p class="frame__subtitle">A drop point on your network — no account, no cloud.</p>
     </header>
 
-    <section id="dropzone" class="dropzone">
-      <input type="file" id="fileInput" multiple hidden />
-      <div class="dropzone__icon">&#8613;</div>
-      <p class="dropzone__text">Drag files here, or <button type="button" id="browseButton" class="link-button">browse</button></p>
-      <div id="uploadProgress" class="upload-progress" hidden>
-        <div class="upload-progress__bar"><div id="uploadProgressFill" class="upload-progress__fill"></div></div>
-        <span id="uploadProgressLabel"></span>
-      </div>
-    </section>
+    <div class="frame__body">
+      <aside class="machine">
+        <div class="machine__row">
+          <span class="machine__label">This machine</span>
+          <span id="hostName" class="machine__value">—</span>
+        </div>
 
-    <section class="files">
-      <div class="files__header">
-        <h2>Shared files</h2>
-        <span id="fileCount" class="files__count"></span>
-      </div>
-      <ul id="fileList" class="file-list"></ul>
-      <p id="emptyState" class="empty-state" hidden>No files shared yet. Upload one above.</p>
-    </section>
-  </main>
+        <div class="machine__row">
+          <span class="machine__label">Open from another device</span>
+          <div id="addressList" class="address-list"></div>
+        </div>
+
+        <button type="button" id="copyButton" class="ghost-button">Copy link</button>
+        <a href="docs.html" class="ghost-button ghost-button--link">Documentation</a>
+      </aside>
+
+      <main class="main">
+        <section id="dropzone" class="dropzone">
+          <input type="file" id="fileInput" multiple hidden />
+          <div class="dropzone__icon">&#8613;</div>
+          <p class="dropzone__text">Drag files here, or <button type="button" id="browseButton" class="link-button">browse</button></p>
+          <div id="uploadProgress" class="upload-progress" hidden>
+            <div class="upload-progress__bar"><div id="uploadProgressFill" class="upload-progress__fill"></div></div>
+            <span id="uploadProgressLabel"></span>
+          </div>
+        </section>
+
+        <section class="files">
+          <div class="files__header">
+            <h2>Shared</h2>
+            <span id="fileCount" class="files__count"></span>
+          </div>
+          <ul id="fileList" class="file-list"></ul>
+          <p id="emptyState" class="empty-state" hidden>Nothing shared yet — drop a file above.</p>
+        </section>
+      </main>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

@@ -24,9 +24,19 @@ var app = builder.Build();
 
 app.UseCors();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache",
+});
 
 app.MapGet("/api/files", (ShareStore store) => Results.Ok(store.List()));
+
+app.MapGet("/api/info", (ShareStore store) => Results.Ok(new
+{
+    hostName = Environment.MachineName,
+    port,
+    addresses = GetLanAddresses().ToList(),
+}));
 
 // Raw-body upload for scripts/other programs: PUT the file bytes directly, no multipart needed.
 // e.g. curl -T myfile.zip http://<host>:<port>/api/upload/myfile.zip

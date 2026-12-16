@@ -7,8 +7,13 @@ const emptyState = document.getElementById("emptyState");
 const uploadProgress = document.getElementById("uploadProgress");
 const uploadProgressFill = document.getElementById("uploadProgressFill");
 const uploadProgressLabel = document.getElementById("uploadProgressLabel");
+const statusDot = document.getElementById("statusDot");
+const hostNameEl = document.getElementById("hostName");
+const addressList = document.getElementById("addressList");
+const copyButton = document.getElementById("copyButton");
 
 let isUploading = false;
+let primaryAddress = location.origin;
 
 browseButton.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", () => {
@@ -36,6 +41,17 @@ dropzone.addEventListener("drop", (event) => {
   const files = event.dataTransfer?.files;
   if (files && files.length) {
     uploadFiles(files);
+  }
+});
+
+copyButton.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(primaryAddress);
+    const original = copyButton.textContent;
+    copyButton.textContent = "Copied";
+    setTimeout(() => (copyButton.textContent = original), 1400);
+  } catch {
+    // Clipboard access can be denied; the address is still visible to copy by hand.
   }
 });
 
@@ -123,7 +139,7 @@ function buildFileRow(file) {
 
   const downloadLink = document.createElement("a");
   downloadLink.className = "icon-button";
-  downloadLink.href = `/download/${encodeURIComponent(file.name)}`;
+  downloadLink.href = file.url;
   downloadLink.title = "Download";
   downloadLink.textContent = "↓";
 
@@ -175,5 +191,30 @@ function formatDate(isoString) {
   });
 }
 
+async function loadInfo() {
+  try {
+    const response = await fetch("/api/info");
+    const info = await response.json();
+
+    hostNameEl.textContent = info.hostName;
+    addressList.innerHTML = "";
+
+    const addresses = info.addresses.length ? info.addresses : ["localhost"];
+    for (const address of addresses) {
+      const item = document.createElement("div");
+      item.className = "address-list__item";
+      item.textContent = `http://${address}:${info.port}`;
+      addressList.appendChild(item);
+    }
+
+    primaryAddress = `http://${addresses[0]}:${info.port}`;
+    statusDot.classList.add("status-dot--online");
+    statusDot.title = "Reachable on your network";
+  } catch {
+    statusDot.title = "Could not reach the server";
+  }
+}
+
+loadInfo();
 refreshFiles();
 setInterval(refreshFiles, 4000);
