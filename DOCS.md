@@ -18,7 +18,7 @@ address in the examples with the one your PC prints.
 | List texts | `GET /api/texts` | `[{ id, text, from, sharedUtc }]`, newest first |
 | Share a text | `POST /api/texts` with JSON `{ "text": "..." }`, up to 100,000 characters | `{ id, text, from, sharedUtc }` |
 | Delete a text | `DELETE /api/texts/{id}` | `200`, no body |
-| About the host | `GET /api/info` | `{ hostName, port, addresses, maxUploadBytes, availableBytes, blockedExtensions }` |
+| About the host | `GET /api/info` | `{ hostName, port, addresses, maxUploadBytes, availableBytes, blockedExtensions, retryAfterSeconds }` |
 | QR code | `GET /api/qr/{address}`, one of `addresses` above | A PNG that opens that address |
 | Live activity | `GET /api/events` | A server-sent event stream, see below |
 
@@ -43,6 +43,8 @@ Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5000/api/upload/report.p
   A form that is cut short or malformed answers `400`; `saved` lists the files that arrived before that.
 - `availableBytes` is what can still be uploaded, after the reserve set by `--min-free-gb`.
   It is `null` when the shared folder is on a network drive.
+- `retryAfterSeconds` is `0` when your device can upload now, and otherwise how long `--rate-limit`
+  makes it wait. Asking does not count towards the limit.
 
 ### Errors
 
@@ -60,7 +62,7 @@ The body can be empty for a `404`, and for a text that was not sent as valid JSO
 | `429` | Over `--rate-limit`. `Retry-After` says how many seconds to wait |
 | `507` | Not enough free disk space on the host |
 
-For `413`, `415` and `507` the server can answer before it has read the whole body, which some
+For `413`, `415`, `429` and `507` the server can answer before it has read the whole body, which some
 clients report as a broken connection. Check the limits in `/api/info` before a large upload.
 
 ### Browser apps on other websites

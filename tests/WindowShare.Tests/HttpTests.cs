@@ -312,6 +312,25 @@ public sealed class HttpTests
     }
 
     [Fact]
+    public async Task Info_says_how_long_to_wait_without_using_up_the_limit()
+    {
+        using var share = new TestShare(("rate-limit", "2"));
+
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal(0, await SecondsToWaitAsync());
+        }
+
+        await (await share.PutAsync("1.txt", "x")).JsonAsync();
+        Assert.Equal(0, await SecondsToWaitAsync());
+        await (await share.PutAsync("2.txt", "x")).JsonAsync();
+        Assert.InRange(await SecondsToWaitAsync(), 1, 60);
+
+        async Task<int> SecondsToWaitAsync() =>
+            (await share.Client.GetFromJsonAsync<JsonElement>("/api/info")).GetProperty("retryAfterSeconds").GetInt32();
+    }
+
+    [Fact]
     public async Task Text_can_be_shared_listed_and_removed()
     {
         using var share = new TestShare();

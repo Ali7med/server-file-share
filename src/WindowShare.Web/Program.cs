@@ -7,12 +7,10 @@ using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
 using QRCoder;
 
-const string WritePolicy = "writes";
 const string DefaultBlockedExtensions = ".exe,.msi,.bat,.cmd,.com,.scr,.pif,.ps1,.vbs,.vbe,.wsf,.hta,.lnk,.reg";
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -74,19 +72,22 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
     }
 }));
 
+// Keyed by address and not by request, so that /api/info can look up the write limit during a read.
+var limiter = PartitionedRateLimiter.Create<(string Address, bool IsWrite), string>(client => client.IsWrite
+    ? RateLimitPartition.GetFixedWindowLimiter(
+        client.Address,
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = writesPerMinute, Window = TimeSpan.FromMinutes(1) })
+    : RateLimitPartition.GetNoLimiter("reads"));
+
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy(WritePolicy, context => RateLimitPartition.GetFixedWindowLimiter(
-        ClientAddress(context),
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = writesPerMinute, Window = TimeSpan.FromMinutes(1) }));
+    options.GlobalLimiter = limiter.WithTranslatedKey<HttpContext>(
+        context => (ClientAddress(context), IsWrite(context.Request)), leaveOpen: false);
     options.OnRejected = async (context, cancellationToken) =>
     {
-        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
-        {
-            context.HttpContext.Response.Headers.RetryAfter =
-                ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
-        }
+        context.HttpContext.Response.Headers.RetryAfter =
+            SecondsToWait(context.Lease).ToString(CultureInfo.InvariantCulture);
 
         await context.HttpContext.Response.WriteAsJsonAsync(
             new { error = "Too many changes from this device. Wait a minute and try again." }, cancellationToken);
@@ -155,14 +156,20 @@ app.UseRateLimiter();
 
 app.MapGet("/api/files", (ShareStore store) => store.List());
 
-app.MapGet("/api/info", (HttpContext context, ShareStore store) => new
+app.MapGet("/api/info", (HttpContext context, ShareStore store) =>
 {
-    hostName = Environment.MachineName,
-    port = context.Connection.LocalPort,
-    addresses = GetLanAddresses(),
-    maxUploadBytes,
-    availableBytes = store.AvailableBytes(),
-    blockedExtensions = store.BlockedExtensions,
+    // Asking for zero permits only looks: it fails when none are left and never uses one up.
+    using var nextWrite = limiter.AttemptAcquire((ClientAddress(context), IsWrite: true), permitCount: 0);
+    return new
+    {
+        hostName = Environment.MachineName,
+        port = context.Connection.LocalPort,
+        addresses = GetLanAddresses(),
+        maxUploadBytes,
+        availableBytes = store.AvailableBytes(),
+        blockedExtensions = store.BlockedExtensions,
+        retryAfterSeconds = nextWrite.IsAcquired ? 0 : SecondsToWait(nextWrite),
+    };
 });
 
 app.MapGet("/api/qr/{address}", (string address, HttpContext context) =>
@@ -189,11 +196,9 @@ app.MapGet("/download/{fileName}", (string fileName, ShareStore store) =>
         ? Results.File(path, "application/octet-stream", Path.GetFileName(path), enableRangeProcessing: true)
         : Results.NotFound());
 
-var writes = app.MapGroup("").RequireRateLimiting(WritePolicy);
-
 // Raw-body upload for scripts/other programs: PUT the file bytes directly, no multipart needed.
 // e.g. curl -T myfile.zip http://<host>:<port>/api/upload/myfile.zip
-writes.MapPut("/api/upload/{fileName}", async (string fileName, HttpContext context, ShareStore store, EventHub events) =>
+app.MapPut("/api/upload/{fileName}", async (string fileName, HttpContext context, ShareStore store, EventHub events) =>
 {
     store.EnsureSpaceFor(context.Request.ContentLength ?? 0);
     var saved = await store.SaveAsync(fileName, context.Request.Body, context.RequestAborted);
@@ -201,7 +206,7 @@ writes.MapPut("/api/upload/{fileName}", async (string fileName, HttpContext cont
     return Results.Ok(new { name = saved.Name, url = saved.Url });
 });
 
-writes.MapPost("/api/upload", async (HttpContext context, ShareStore store, EventHub events) =>
+app.MapPost("/api/upload", async (HttpContext context, ShareStore store, EventHub events) =>
 {
     if (!MediaTypeHeaderValue.TryParse(context.Request.ContentType, out var contentType) ||
         !contentType.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase) ||
@@ -261,7 +266,7 @@ writes.MapPost("/api/upload", async (HttpContext context, ShareStore store, Even
     return Results.Json(new { error, saved, rejected }, statusCode: failureStatus);
 });
 
-writes.MapDelete("/api/files/{fileName}", (string fileName, HttpContext context, ShareStore store, EventHub events) =>
+app.MapDelete("/api/files/{fileName}", (string fileName, HttpContext context, ShareStore store, EventHub events) =>
 {
     try
     {
@@ -291,7 +296,7 @@ writes.MapDelete("/api/files/{fileName}", (string fileName, HttpContext context,
 
 app.MapGet("/api/texts", (TextBoard texts) => texts.List());
 
-writes.MapPost("/api/texts", (TextRequest request, HttpContext context, TextBoard texts, EventHub events) =>
+app.MapPost("/api/texts", (TextRequest request, HttpContext context, TextBoard texts, EventHub events) =>
 {
     if (string.IsNullOrWhiteSpace(request.Text) || request.Text.Length > TextBoard.MaxLength)
     {
@@ -303,7 +308,7 @@ writes.MapPost("/api/texts", (TextRequest request, HttpContext context, TextBoar
     return Results.Ok(entry);
 }).WithMetadata(new RequestSizeLimitAttribute(1_000_000));
 
-writes.MapDelete("/api/texts/{id:int}", (int id, HttpContext context, TextBoard texts, EventHub events) =>
+app.MapDelete("/api/texts/{id:int}", (int id, HttpContext context, TextBoard texts, EventHub events) =>
 {
     if (!texts.Remove(id))
     {
@@ -401,6 +406,9 @@ static bool IsTrustedOrigin(HttpRequest request, string[] allowedOrigins)
 // The reader reports a missing end as a plain IOException. Only its text tells it from a failing disk.
 static bool IsBrokenMultipart(Exception ex) =>
     ex is InvalidDataException || (ex is IOException && ex.Message.StartsWith("Unexpected end of Stream", StringComparison.Ordinal));
+
+static int SecondsToWait(RateLimitLease lease) =>
+    lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter) ? Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)) : 60;
 
 static string ClientAddress(HttpContext context)
 {

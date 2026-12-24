@@ -197,6 +197,16 @@ async function runQueue() {
 
 async function uploadJob(job) {
   for (let pauses = 0; ; pauses++) {
+    // Ask first: a 429 in the middle of a large upload cuts the connection, and its reason is lost.
+    const wait = (await loadInfo())?.retryAfterSeconds;
+    if (!jobs.includes(job)) {
+      return;
+    }
+    if (wait && pauses < MAX_PAUSES) {
+      await pauseJob(job, wait);
+      continue;
+    }
+
     const request = await sendFile(job);
     if (!jobs.includes(job)) {
       return;
@@ -452,8 +462,11 @@ $("addDeviceLink").addEventListener("click", (event) => {
 });
 copyButton.addEventListener("click", () => copyWithFeedback(copyButton, primaryAddress));
 
+// Keeps the last known info when the server can't be reached, but returns only a fresh answer.
 async function loadInfo() {
-  info = (await getJson("/api/info")) ?? info;
+  const latest = await getJson("/api/info");
+  info = latest ?? info;
+  return latest;
 }
 
 async function showMachine() {
