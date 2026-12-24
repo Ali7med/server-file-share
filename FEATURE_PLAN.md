@@ -8,6 +8,8 @@ Windows host, LAN-trust by design.
 
 ## Tier 0 — Fix now (security/correctness, not really "features")
 
+**Status: done (2026-12-24).**
+
 These aren't new capabilities — they're gaps the research surfaced in what's already
 shipped, and they're cheap to close:
 
@@ -26,6 +28,8 @@ shipped, and they're cheap to close:
    window per IP — a few lines, blocks accidental or deliberate flooding.
 
 ## Tier 1 — Quick wins (low effort, clearly worth it)
+
+**Status: done (2026-12-24).**
 
 - **Sort the file list** (name/date/size) — almost free, already have the data.
 - **QR code for the LAN URL** at startup/on the home page — trivial, meaningfully lowers

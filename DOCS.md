@@ -31,10 +31,14 @@ Kestrel. On startup it:
 5. Prints every usable address (localhost + each LAN IPv4 address) to the console, so
    you know what to open on other devices.
 
-There's no database — the folder on disk *is* the state. `ShareStore` just lists,
-saves, resolves, and deletes files in that one folder, guarding against path traversal
-by always stripping requested names down to their bare file name
-(`Path.GetFileName`) before touching disk.
+There's no database — the folder on disk *is* the state. `ShareStore` lists, saves,
+resolves, and deletes files in that one folder, reducing every requested name to a bare,
+valid file name before touching disk.
+
+An upload is written to a hidden-from-the-list `.uploading` subfolder and moved into place
+only when complete, so nobody can download half a file. Interrupted uploads are removed.
+
+Shared texts are kept in memory only: the latest 50, gone when the app stops.
 
 ## Running it
 
@@ -49,8 +53,8 @@ The console prints something like:
 
 ```
 Open one of these addresses on any device on this network:
-  http://localhost:5050   (this PC only)
-  http://192.168.1.23:5050
+  http://localhost:5000   (this PC only)
+  http://192.168.1.23:5000
 ```
 
 Open a `192.168.x.x` address from another device on the same Wi-Fi/router.
@@ -61,8 +65,13 @@ Passed as command-line arguments to the app (after `-- ` when using `dotnet run`
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--port <n>` | `5050` via `.claude/launch.json`, `5000` otherwise | TCP port to listen on |
+| `--port <n>` | `5000` | TCP port to listen on |
 | `--folder <path>` | `Documents\WindowShare` | Folder holding shared files |
+| `--max-upload-gb <n>` | `10` | Largest single upload |
+| `--min-free-gb <n>` | `1` | Refuse uploads that would leave less free disk space than this |
+| `--rate-limit <n>` | `300` | Uploads, deletes and shared texts allowed per device per minute |
+| `--blocked-extensions <list>` | `.exe,.msi,.bat,.cmd,.com,.scr,.pif,.ps1,.vbs,.vbe,.wsf,.hta,.lnk,.reg` | File types that can't be uploaded. Pass `""` to allow everything |
+| `--cors-origins <list>` | none | Other websites whose pages may call the API, e.g. `http://192.168.1.50:3000`. `*` allows any site |
 
 Example:
 
@@ -76,33 +85,45 @@ dotnet run --project src/WindowShare.Web -- --port 8080 --folder "D:\Shared"
 framework:
 
 - Drag-and-drop (or click to browse) to upload; shows live progress.
-- Lists shared files with size, modified time, a download link, and a delete button.
-- Polls `/api/files` every 4 seconds so files uploaded from another device show up
-  without a manual refresh.
+- Shares text and links as well as files, with a copy button.
+- Lists shared files, sorted by newest, name or largest.
+- Shows a QR code for the selected address, so a phone can open the page by scanning it.
+- Shows a message when another device shares or deletes something, using live events.
 
 ## HTTP API
 
-CORS is open (`Access-Control-Allow-Origin: *`), so any program — a script, a CLI, a
-web app on another origin — can call these directly.
+Scripts, command-line tools and desktop or server programs can call the API directly.
+Web pages served from another address are refused unless you list them in
+`--cors-origins`, so a random website can't upload or delete files through a visitor's
+browser.
 
 | Action | Request | Response |
 | --- | --- | --- |
 | List files | `GET /api/files` | `[{ "name", "size", "modifiedUtc", "url" }, ...]` |
 | Download a file | `GET /download/{fileName}` | File bytes, `Content-Disposition: attachment` |
 | Upload (raw body) | `PUT /api/upload/{fileName}` with the file bytes as the body | `{ "name", "url" }` |
-| Upload (multipart) | `POST /api/upload` with one or more `file` form fields | `{ "saved": [{ "name", "url" }, ...] }` |
-| Delete a file | `DELETE /api/files/{fileName}` | `200 OK` or `404` |
+| Upload (multipart) | `POST /api/upload` with one or more `file` form fields | `{ "saved": [{ "name", "url" }], "rejected": [{ "name", "error" }] }` |
+| Delete a file | `DELETE /api/files/{fileName}` | `200` or `404` |
+| List shared texts | `GET /api/texts` | `[{ "id", "text", "from", "sharedUtc" }, ...]` |
+| Share a text | `POST /api/texts` with `{ "text": "..." }` | The new entry |
+| Delete a text | `DELETE /api/texts/{id}` | `200` or `404` |
+| Host, addresses and limits | `GET /api/info` | `{ "hostName", "port", "addresses", "maxUploadBytes", "availableBytes", "blockedExtensions" }` |
+| Live activity | `GET /api/events` | Server-sent events: `{ "kind", "name", "from", "clientId" }` |
+
+Failed requests answer with `{ "error": "..." }`: `403` request from another website,
+`413` too large, `415` blocked file type, `429` too many changes (see `Retry-After`),
+`507` not enough disk space.
 
 `PUT /api/upload/{fileName}` is the simplest path for scripts and other programs — no
 multipart encoding needed, just stream the bytes:
 
 ```powershell
-Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5050/api/upload/report.pdf" -InFile "C:\report.pdf"
+Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5000/api/upload/report.pdf" -InFile "C:\report.pdf"
 ```
 
 ```bash
-curl -T report.pdf http://192.168.1.23:5050/api/upload/report.pdf
-curl -O http://192.168.1.23:5050/download/report.pdf
+curl -T report.pdf http://192.168.1.23:5000/api/upload/report.pdf
+curl -O http://192.168.1.23:5000/download/report.pdf
 ```
 
 A name collision is never overwritten — `ShareStore` appends `" (1)"`, `" (2)"`, etc.
@@ -116,14 +137,13 @@ windowShare/
 ├── start.bat                     One-click build + run + open browser
 ├── windowShare.slnx              Solution file
 └── src/WindowShare.Web/
-    ├── Program.cs                 Entire app: startup, ShareStore, API endpoints
+    ├── Program.cs                 Startup, settings, request checks, API endpoints
+    ├── ShareStore.cs              Files on disk: safe names, limits, atomic saves
+    ├── TextBoard.cs               Shared texts, in memory
+    ├── EventHub.cs                Live activity for connected browsers
     ├── WindowShare.Web.csproj
     └── wwwroot/                   Static web UI (index.html, app.js, styles.css)
 ```
-
-Everything lives in `Program.cs` on purpose — this is a small, single-purpose utility,
-not a layered application. `ShareStore` is the one piece of state; everything else is
-routing.
 
 ## Security notes
 
@@ -131,14 +151,17 @@ routing.
   upload, and delete files. Only run this on a network you trust (home, a closed
   office LAN).
 - Files are stored unencrypted on disk, exactly as uploaded.
-- There is no per-file size limit (Kestrel's default 30 MB request-body cap is
-  disabled) and no quota — a well-meaning but very large upload is still possible.
+- Traffic is plain HTTP, so others on the same network could read it in transit.
+- Uploads are capped in size and rate, and stop before the disk fills up.
+- Program and script files can't be uploaded by default. This doesn't scan content, so
+  still be careful with what you open. Files you put in the folder yourself aren't checked.
+- Web pages from other sites can't change the share unless you allow them.
 
 ## Troubleshooting
 
-**"Request body too large" / HTTP 413 on upload**
-Already fixed — Kestrel's `MaxRequestBodySize` is set to unlimited in `Program.cs`. If
-you still see this, you're likely running an older build; rebuild (`dotnet build`).
+**An upload is refused**
+The message says why: too large (`--max-upload-gb`), blocked type
+(`--blocked-extensions`), or not enough disk space (`--min-free-gb`).
 
 **Another device can't reach the LAN address**
 - Windows Firewall may be blocking it on first run — allow the app for *Private*

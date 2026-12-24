@@ -43,10 +43,9 @@
             <li>Prints every usable address to the console, so you know what to open on other devices.</li>
           </ol>
           <p>
-            There's no database — the folder on disk <em>is</em> the state. <code>ShareStore</code>
-            just lists, saves, resolves, and deletes files in that one folder, guarding against
-            path traversal by always stripping requested names down to their bare file name
-            before touching disk.
+            There's no database — the folder on disk <em>is</em> the state. An upload only appears in the
+            list once it is complete, so nobody can download half a file. Shared texts are kept in
+            memory only: the latest 50, gone when the app stops.
           </p>
         </section>
 
@@ -56,8 +55,8 @@
           <p>or double-click <code>start.bat</code>, which builds, runs, quiets per-request log noise so the startup banner stays visible, and opens your browser automatically.</p>
           <p>The console prints something like:</p>
           <pre><code>Open one of these addresses on any device on this network:
-  http://localhost:5050   (this PC only)
-  http://192.168.1.23:5050</code></pre>
+  http://localhost:5000   (this PC only)
+  http://192.168.1.23:5000</code></pre>
           <p>Open a <code>192.168.x.x</code> address from another device on the same Wi-Fi/router — or grab it straight from the home page's "This machine" panel.</p>
         </section>
 
@@ -67,8 +66,13 @@
           <table class="docs-table">
             <thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
             <tbody>
-              <tr><td><code>--port &lt;n&gt;</code></td><td>5050</td><td>TCP port to listen on</td></tr>
+              <tr><td><code>--port &lt;n&gt;</code></td><td><code>5000</code></td><td>TCP port to listen on</td></tr>
               <tr><td><code>--folder &lt;path&gt;</code></td><td><code>Documents\WindowShare</code></td><td>Folder holding shared files</td></tr>
+              <tr><td><code>--max-upload-gb &lt;n&gt;</code></td><td><code>10</code></td><td>Largest single upload</td></tr>
+              <tr><td><code>--min-free-gb &lt;n&gt;</code></td><td><code>1</code></td><td>Refuse uploads that would leave less free disk space than this</td></tr>
+              <tr><td><code>--rate-limit &lt;n&gt;</code></td><td><code>300</code></td><td>Uploads, deletes and shared texts allowed per device per minute</td></tr>
+              <tr><td><code>--blocked-extensions &lt;list&gt;</code></td><td><code>.exe,.msi,.bat,.cmd,.com,.scr,.pif,.ps1,.vbs,.vbe,.wsf,.hta,.lnk,.reg</code></td><td>File types that can't be uploaded. Pass <code>""</code> to allow everything</td></tr>
+              <tr><td><code>--cors-origins &lt;list&gt;</code></td><td>none</td><td>Other websites whose pages may call the API, e.g. <code>http://192.168.1.50:3000</code>. <code>*</code> allows any site</td></tr>
             </tbody>
           </table>
           <pre><code>dotnet run --project src/WindowShare.Web -- --port 8080 --folder "D:\Shared"</code></pre>
@@ -79,30 +83,37 @@
           <p><code>wwwroot/index.html</code> + <code>app.js</code> + <code>styles.css</code> — a single page, no build step, no framework:</p>
           <ul>
             <li>Drag-and-drop (or click to browse) to upload, with live progress.</li>
-            <li>Lists shared files with size, modified time, a download link, and a delete button.</li>
-            <li>Shows this machine's name and every LAN address it's reachable on, with a one-click copy.</li>
-            <li>Polls the file list every 4 seconds so uploads from another device show up without a manual refresh.</li>
+            <li>Shares text and links as well as files, with a copy button.</li>
+            <li>Lists shared files, sorted by newest, name or largest.</li>
+            <li>Shows a QR code for the selected address, so a phone can open the page by scanning it.</li>
+            <li>Shows a message when another device shares or deletes something.</li>
           </ul>
         </section>
 
         <section id="api">
           <h2>HTTP API</h2>
-          <p>CORS is open, so any program — a script, a CLI, a web app on another origin — can call these directly.</p>
+          <p>Scripts, command-line tools and desktop or server programs can call the API directly. Web pages served from another address are refused unless you list them in <code>--cors-origins</code>, so a random website can't upload or delete files through a visitor's browser.</p>
           <table class="docs-table">
             <thead><tr><th>Action</th><th>Request</th><th>Response</th></tr></thead>
             <tbody>
-              <tr><td>List files</td><td><code>GET /api/files</code></td><td><code>[{ name, size, modifiedUtc, url }, ...]</code></td></tr>
-              <tr><td>Download</td><td><code>GET /download/{fileName}</code></td><td>File bytes</td></tr>
-              <tr><td>Upload (raw)</td><td><code>PUT /api/upload/{fileName}</code>, bytes as the body</td><td><code>{ name, url }</code></td></tr>
-              <tr><td>Upload (multipart)</td><td><code>POST /api/upload</code>, one or more <code>file</code> fields</td><td><code>{ saved: [{ name, url }, ...] }</code></td></tr>
-              <tr><td>Delete</td><td><code>DELETE /api/files/{fileName}</code></td><td><code>200</code> or <code>404</code></td></tr>
+              <tr><td>List files</td><td><code>GET /api/files</code></td><td><code>[{ "name", "size", "modifiedUtc", "url" }, ...]</code></td></tr>
+              <tr><td>Download a file</td><td><code>GET /download/{fileName}</code></td><td>File bytes, <code>Content-Disposition: attachment</code></td></tr>
+              <tr><td>Upload (raw body)</td><td><code>PUT /api/upload/{fileName}</code> with the file bytes as the body</td><td><code>{ "name", "url" }</code></td></tr>
+              <tr><td>Upload (multipart)</td><td><code>POST /api/upload</code> with one or more <code>file</code> form fields</td><td><code>{ "saved": [{ "name", "url" }], "rejected": [{ "name", "error" }] }</code></td></tr>
+              <tr><td>Delete a file</td><td><code>DELETE /api/files/{fileName}</code></td><td><code>200</code> or <code>404</code></td></tr>
+              <tr><td>List shared texts</td><td><code>GET /api/texts</code></td><td><code>[{ "id", "text", "from", "sharedUtc" }, ...]</code></td></tr>
+              <tr><td>Share a text</td><td><code>POST /api/texts</code> with <code>{ "text": "..." }</code></td><td>The new entry</td></tr>
+              <tr><td>Delete a text</td><td><code>DELETE /api/texts/{id}</code></td><td><code>200</code> or <code>404</code></td></tr>
+              <tr><td>Host, addresses and limits</td><td><code>GET /api/info</code></td><td><code>{ "hostName", "port", "addresses", "maxUploadBytes", "availableBytes", "blockedExtensions" }</code></td></tr>
+              <tr><td>Live activity</td><td><code>GET /api/events</code></td><td>Server-sent events: <code>{ "kind", "name", "from", "clientId" }</code></td></tr>
             </tbody>
           </table>
+          <p>Failed requests answer with <code>{ "error": "..." }</code>: <code>403</code> request from another website, <code>413</code> too large, <code>415</code> blocked file type, <code>429</code> too many changes (see <code>Retry-After</code>), <code>507</code> not enough disk space.</p>
           <p><code>PUT /api/upload/{fileName}</code> is the simplest path for scripts — no multipart encoding needed:</p>
-          <pre><code>curl -T report.pdf http://192.168.1.23:5050/api/upload/report.pdf
-curl -O http://192.168.1.23:5050/download/report.pdf</code></pre>
+          <pre><code>curl -T report.pdf http://192.168.1.23:5000/api/upload/report.pdf
+curl -O http://192.168.1.23:5000/download/report.pdf</code></pre>
           <pre><code># PowerShell
-Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5050/api/upload/report.pdf" -InFile "C:\report.pdf"</code></pre>
+Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5000/api/upload/report.pdf" -InFile "C:\report.pdf"</code></pre>
           <p>A name collision is never overwritten — the store appends <code>" (1)"</code>, <code>" (2)"</code>, etc. and returns the actual saved name.</p>
         </section>
 
@@ -112,10 +123,12 @@ Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5050/api/upload/report.p
 ├── start.bat                     One-click build + run + open browser
 ├── windowShare.slnx               Solution file
 └── src/WindowShare.Web/
-    ├── Program.cs                  Entire app: startup, ShareStore, API endpoints
+    ├── Program.cs                  Startup, settings, request checks, API endpoints
+    ├── ShareStore.cs               Files on disk: safe names, limits, atomic saves
+    ├── TextBoard.cs                Shared texts, in memory
+    ├── EventHub.cs                 Live activity for connected browsers
     ├── WindowShare.Web.csproj
     └── wwwroot/                    index.html, app.js, styles.css, docs.html</code></pre>
-          <p>Everything lives in <code>Program.cs</code> on purpose — this is a small, single-purpose utility, not a layered application.</p>
         </section>
 
         <section id="security">
@@ -123,12 +136,17 @@ Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5050/api/upload/report.p
           <ul>
             <li>No authentication — anyone who can reach the PC on the network can list, download, upload, and delete files. Only run this on a network you trust.</li>
             <li>Files are stored unencrypted on disk, exactly as uploaded.</li>
-            <li>There's no per-file size limit and no quota.</li>
+            <li>Traffic is plain HTTP, so others on the same network could read it in transit.</li>
+            <li>Uploads are capped in size and rate, and stop before the disk fills up.</li>
+            <li>Program and script files can't be uploaded by default. This doesn't scan content, so still be careful with what you open.</li>
+            <li>Web pages from other sites can't change the share unless you allow them.</li>
           </ul>
         </section>
 
         <section id="troubleshooting">
           <h2>Troubleshooting</h2>
+          <p><strong>An upload is refused</strong></p>
+          <p>The message says why: too large (<code>--max-upload-gb</code>), blocked type (<code>--blocked-extensions</code>), or not enough disk space (<code>--min-free-gb</code>).</p>
           <p><strong>Another device can't reach the LAN address</strong></p>
           <ul>
             <li>Windows Firewall may be blocking it on first run — allow the app for <em>Private</em> networks when prompted.</li>

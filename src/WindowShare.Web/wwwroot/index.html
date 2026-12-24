@@ -10,7 +10,7 @@
   <div class="frame">
     <header class="frame__header">
       <div class="frame__title">
-        <span id="statusDot" class="status-dot" title="Starting…"></span>
+        <span id="statusDot" class="status-dot" title="Connecting"></span>
         <h1>WindowShare</h1>
       </div>
       <p class="frame__subtitle">A drop point on your network — no account, no cloud.</p>
@@ -28,6 +28,8 @@
           <div id="addressList" class="address-list"></div>
         </div>
 
+        <img id="qrCode" class="machine__qr" alt="" hidden />
+
         <button type="button" id="copyButton" class="ghost-button">Copy link</button>
         <a href="docs.html" class="ghost-button ghost-button--link">Documentation</a>
       </aside>
@@ -43,17 +45,36 @@
           </div>
         </section>
 
+        <section>
+          <form id="textForm" class="text-form">
+            <textarea id="textInput" class="text-form__input" rows="1" dir="auto" maxlength="100000"
+                      placeholder="Paste a link or some text" aria-label="Text to share"></textarea>
+            <button type="submit" class="ghost-button text-form__submit">Share text</button>
+          </form>
+          <ul id="textList" class="file-list" hidden></ul>
+        </section>
+
         <section class="files">
           <div class="files__header">
             <h2>Shared</h2>
             <span id="fileCount" class="files__count"></span>
+            <label class="files__sort">
+              Sort by
+              <select id="sortSelect">
+                <option value="newest">Newest</option>
+                <option value="name">Name</option>
+                <option value="largest">Largest</option>
+              </select>
+            </label>
           </div>
-          <ul id="fileList" class="file-list"></ul>
+          <ul id="fileList" class="file-list" hidden></ul>
           <p id="emptyState" class="empty-state" hidden>Nothing shared yet — drop a file above.</p>
         </section>
       </main>
     </div>
   </div>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>
 </body>
