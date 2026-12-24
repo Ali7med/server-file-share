@@ -8,4 +8,8 @@
     <RootNamespace>WindowShare.Web</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.10.0" />
+  </ItemGroup>
+
 </Project>

@@ -135,9 +135,30 @@ body {
 
 .address-list__item {
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: 12px;
   color: var(--ink-soft);
-  word-break: break-all;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  margin: 0 -8px;
+  padding: 5px 7px;
+  cursor: pointer;
+}
+
+.address-list__item:hover {
+  color: var(--accent-ink);
+}
+
+.address-list__item[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.machine__qr {
+  width: 100%;
+  max-width: 200px;
+  align-self: center;
 }
 
 .ghost-button {
@@ -165,6 +186,43 @@ body {
 .ghost-button--link {
   color: var(--muted);
   border-style: dashed;
+}
+
+.ghost-button--small {
+  width: auto;
+  padding: 0 12px;
+  height: 32px;
+}
+
+.text-form {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.text-form__input {
+  flex: 1;
+  min-width: 0;
+  min-height: 42px;
+  resize: vertical;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 14px;
+}
+
+.text-form__input::placeholder {
+  color: var(--muted);
+}
+
+.text-form__submit {
+  width: auto;
+  flex-shrink: 0;
+  background: var(--panel);
+  padding: 0 16px;
 }
 
 .main {
@@ -245,7 +303,23 @@ body {
 .files__header {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
+  gap: 10px;
+}
+
+.files__sort {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.files__sort select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  margin-left: 4px;
 }
 
 .files__header h2 {
@@ -302,6 +376,7 @@ body {
 }
 
 .file-row__name {
+  text-align: left;
   font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
@@ -353,6 +428,36 @@ body {
   color: var(--muted);
   font-size: 14px;
   text-align: center;
+}
+
+.toasts {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 40px));
+}
+
+.toast {
+  background: var(--ink);
+  color: #ffffff;
+  border-radius: 8px;
+  padding: 11px 14px;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.toast--error {
+  background: var(--danger);
+}
+
+.offscreen {
+  position: fixed;
+  top: 0;
+  left: -9999px;
 }
 
 :focus-visible {

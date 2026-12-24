@@ -4,7 +4,7 @@
     {
       "name": "windowshare-web",
       "runtimeExecutable": "dotnet",
-      "runtimeArgs": ["run", "--project", "src/WindowShare.Web", "--urls", "http://0.0.0.0:5050"],
+      "runtimeArgs": ["run", "--project", "src/WindowShare.Web", "--", "--port", "5050"],
       "port": 5050
     }
   ]
