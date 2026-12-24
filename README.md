@@ -2,17 +2,16 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-Ali7med%2Fserver--file--share-181717?logo=github&logoColor=white)](https://github.com/Ali7med/server-file-share)
 
-A small web app that shares files over your LAN. Run it on a Windows PC, then open the
-printed URL from any device on the same network — phone, laptop, tablet — to upload or
-download files. No app install needed on the other devices, just a browser.
+Turns a Windows PC into a drop point for files and text on your local network. Run it on
+the PC, open the printed address (or scan the QR code) on a phone, tablet or laptop, and
+share both ways from the browser. Nothing to install on the other devices, no account, no
+cloud.
 
 ## Run it
 
-```powershell
-dotnet run --project src/WindowShare.Web
-```
-
-The console prints the addresses to use, e.g.:
+**From source.** Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0),
+get this repository, and double-click [start.bat](start.bat). It builds the app, starts it
+on port 5000 and opens your browser. The window lists the addresses for other devices:
 
 ```
 Open one of these addresses on any device on this network:
@@ -20,72 +19,48 @@ Open one of these addresses on any device on this network:
   http://192.168.1.23:5000
 ```
 
-Open one of the `192.168.x.x` addresses on another device connected to the same Wi-Fi /
-router to upload and download files.
+**On a PC without .NET.** Build a ready-to-run zip on a PC that has the SDK:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File publish.ps1
+```
+
+Copy `dist\WindowShare-win-x64.zip` to the other PC (64-bit Windows), extract it, and
+double-click `start.bat` inside.
 
 ## Options
 
+Add these after `start.bat` or after `dotnet run --project src/WindowShare.Web --`, for
+example `start.bat --port 8080 --folder "D:\Shared"`.
+
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--port <n>` | `5000` | TCP port to listen on |
-| `--folder <path>` | `Documents\WindowShare` | Folder holding shared files |
-| `--max-upload-gb <n>` | `10` | Largest single upload |
-| `--min-free-gb <n>` | `1` | Refuse uploads that would leave less free disk space than this |
-| `--rate-limit <n>` | `300` | Uploads, deletes and shared texts allowed per device per minute |
-| `--blocked-extensions <list>` | `.exe,.msi,.bat,.cmd,.com,.scr,.pif,.ps1,.vbs,.vbe,.wsf,.hta,.lnk,.reg` | File types that can't be uploaded. Pass `""` to allow everything |
-| `--cors-origins <list>` | none | Other websites whose pages may call the API, e.g. `http://192.168.1.50:3000`. `*` allows any site |
+| `--port` | `5000` | Port to listen on |
+| `--folder` | `Documents\WindowShare` | Folder that holds the shared files |
+| `--max-upload-gb` | `10` | Largest single upload |
+| `--min-free-gb` | `1` | Refuse uploads that would leave less free disk space than this |
+| `--rate-limit` | `300` | Uploads, deletes and shared texts allowed per device per minute |
+| `--blocked-extensions` | `.exe,.msi,.bat,.cmd,.com,.scr,.pif,.ps1,.vbs,.vbe,.wsf,.hta,.lnk,.reg` | File types that can't be uploaded. Replaces the whole list; `--blocked-extensions=` with nothing after it allows everything |
+| `--cors-origins` | none | Other websites that may call the API from a browser, e.g. `https://app.example.com`. `*` allows every website |
+| `--allowed-hosts` | none | Extra names the PC may be opened by, e.g. `files.lan`. Its IP addresses, `localhost`, its computer name and `<name>.local` always work. No `*` here |
+| `--open` | off (`start.bat` turns it on; `--open=false` turns it off again) | Open the browser on this PC once the app is running |
 
-With `dotnet run`, put them after `--`:
+Lists are separated by commas.
 
-```powershell
-dotnet run --project src/WindowShare.Web -- --port 8080 --folder "D:\Shared"
-```
+## Before you share
 
-## API
+- **Trust.** There are no accounts and no encryption. Anyone who can reach the PC on the
+  network can see, download, upload and delete everything in the folder, so only run it on
+  a network you trust.
+- **File types.** Programs and scripts can't be uploaded by default, but nothing is scanned, so
+  still be careful with what you open. Files you put in the folder yourself aren't checked.
+- **Firewall.** Windows asks on the first run whether to let the app through. Allow it for
+  *private* networks, otherwise other devices can't connect.
 
-Scripts, command-line tools and desktop or server programs can call the API directly.
-Web pages served from another address are refused unless you list them in
-`--cors-origins`, so a random website can't upload or delete files through a visitor's
-browser.
-
-| Action | Request | Response |
-| --- | --- | --- |
-| List files | `GET /api/files` | `[{ "name", "size", "modifiedUtc", "url" }, ...]` |
-| Download a file | `GET /download/{fileName}` | File bytes, `Content-Disposition: attachment` |
-| Upload (raw body) | `PUT /api/upload/{fileName}` with the file bytes as the body | `{ "name", "url" }` |
-| Upload (multipart) | `POST /api/upload` with one or more `file` form fields | `{ "saved": [{ "name", "url" }], "rejected": [{ "name", "error" }] }` |
-| Delete a file | `DELETE /api/files/{fileName}` | `200` or `404` |
-| List shared texts | `GET /api/texts` | `[{ "id", "text", "from", "sharedUtc" }, ...]` |
-| Share a text | `POST /api/texts` with `{ "text": "..." }` | The new entry |
-| Delete a text | `DELETE /api/texts/{id}` | `200` or `404` |
-| Host, addresses and limits | `GET /api/info` | `{ "hostName", "port", "addresses", "maxUploadBytes", "availableBytes", "blockedExtensions" }` |
-| Live activity | `GET /api/events` | Server-sent events: `{ "kind", "name", "from", "clientId" }` |
-
-Failed requests answer with `{ "error": "..." }`: `403` request from another website,
-`413` too large, `415` blocked file type, `429` too many changes (see `Retry-After`),
-`507` not enough disk space.
-
-Examples (replace the host/port with yours):
-
-```powershell
-# Upload
-Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5000/api/upload/report.pdf" -InFile "C:\report.pdf"
-
-# List
-Invoke-RestMethod -Uri "http://192.168.1.23:5000/api/files"
-```
+## Use it from a script
 
 ```bash
-# Upload
-curl -T report.pdf http://192.168.1.23:5000/api/upload/report.pdf
-
-# Download
-curl -O http://192.168.1.23:5000/download/report.pdf
+curl -T report.pdf http://192.168.1.23:5000/api/upload/
 ```
 
-## Notes
-
-- Files are stored unencrypted on disk and served to anyone who can reach the PC on the
-  network — only run this on a network you trust.
-- Windows Firewall may prompt to allow the app through on first run; allow it for Private
-  networks so other devices can connect.
+[DOCS.md](DOCS.md) has the full HTTP API and the notes for working on the code.

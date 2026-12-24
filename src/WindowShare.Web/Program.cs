@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebUtilities;
@@ -12,25 +15,50 @@ using QRCoder;
 const string WritePolicy = "writes";
 const string DefaultBlockedExtensions = ".exe,.msi,.bat,.cmd,.com,.scr,.pif,.ps1,.vbs,.vbe,.wsf,.hta,.lnk,.reg";
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    // The command-line parser has no bare flags: a lone --open would swallow the argument after it.
+    Args = [.. args.Select(arg => arg.Equals("--open", StringComparison.OrdinalIgnoreCase) ? "--open=true" : arg)],
+    // A published copy has wwwroot beside the exe, whatever the current directory is. "dotnet run" has not.
+    ContentRootPath = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot")) ? AppContext.BaseDirectory : null,
+});
 var config = builder.Configuration;
 
-var port = config.GetValue("port", 5000);
-if (config["urls"] is null)
+var port = Setting("port", 5000, value => value is >= 0 and <= IPEndPoint.MaxPort);
+if (config["urls"] is { Length: > 0 } urls)
+{
+    port = BindingAddress.Parse(urls.Split(';')[0]).Port;
+}
+else
 {
     builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 }
 
-var maxUploadBytes = GigabytesToBytes(config.GetValue("max-upload-gb", 10.0));
-var writesPerMinute = config.GetValue("rate-limit", 300);
+var maxUploadBytes = GigabytesToBytes(Setting("max-upload-gb", 10.0, value => value > 0));
+var writesPerMinute = Setting("rate-limit", 300, value => value > 0);
+var openBrowser = Setting("open", false);
 var corsOrigins = SplitList(config["cors-origins"] ?? "");
+
+// MachineName is cut to 15 characters on Windows; the DNS host name is the full one.
+string[] machineNames = [Environment.MachineName, Dns.GetHostName()];
+string[] allowedHosts =
+[
+    "localhost",
+    .. machineNames,
+    .. machineNames.Select(name => $"{name}.local"),
+    .. SplitList(config["allowed-hosts"] ?? "").Select(host => new HostString(host).Host),
+];
 
 builder.Services.AddSingleton(new ShareStore(
     GetShareFolder(config),
-    GigabytesToBytes(config.GetValue("min-free-gb", 1.0)),
+    GigabytesToBytes(Setting("min-free-gb", 1.0, value => value >= 0)),
     SplitList(config["blocked-extensions"] ?? DefaultBlockedExtensions).Select(e => e.StartsWith('.') ? e : $".{e}")));
 builder.Services.AddSingleton<TextBoard>();
 builder.Services.AddSingleton<EventHub>();
+
+// Both log a failed start with a full stack trace; the exception still reaches app.Run() below.
+builder.Logging.AddFilter("Microsoft.Extensions.Hosting.Internal.Host", LogLevel.None);
+builder.Logging.AddFilter("Microsoft.AspNetCore.Server.Kestrel", level => level is LogLevel.Warning or LogLevel.Error);
 
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = maxUploadBytes);
 
@@ -66,6 +94,22 @@ builder.Services.AddRateLimiter(options =>
 });
 
 var app = builder.Build();
+
+// DNS rebinding: a hostile site can point its own domain at this PC and become "same origin" with the share.
+app.Use(async (context, next) =>
+{
+    if (!IsTrustedHost(context.Request.Host, allowedHosts))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "This address is not allowed. Use the PC's IP address, or start WindowShare with --allowed-hosts and this name.",
+        });
+        return;
+    }
+
+    await next();
+});
 
 app.Use(async (context, next) =>
 {
@@ -142,7 +186,7 @@ app.MapGet("/api/events", (HttpContext context, EventHub events, IHostApplicatio
 
 app.MapGet("/download/{fileName}", (string fileName, ShareStore store) =>
     store.ResolveForDownload(fileName) is { } path
-        ? Results.File(path, "application/octet-stream", Path.GetFileName(path))
+        ? Results.File(path, "application/octet-stream", Path.GetFileName(path), enableRangeProcessing: true)
         : Results.NotFound());
 
 var writes = app.MapGroup("").RequireRateLimiting(WritePolicy);
@@ -161,7 +205,7 @@ writes.MapPost("/api/upload", async (HttpContext context, ShareStore store, Even
 {
     if (!MediaTypeHeaderValue.TryParse(context.Request.ContentType, out var contentType) ||
         !contentType.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase) ||
-        HeaderUtilities.RemoveQuotes(contentType.Boundary).Value is not { Length: > 0 } boundary)
+        HeaderUtilities.RemoveQuotes(contentType.Boundary).Value is not { Length: > 0 and <= 128 } boundary)
     {
         return Results.BadRequest(new { error = "Expected multipart/form-data." });
     }
@@ -174,31 +218,38 @@ writes.MapPost("/api/upload", async (HttpContext context, ShareStore store, Even
 
     // Read section by section: ReadFormAsync would first buffer whole files in the temp folder.
     var reader = new MultipartReader(boundary, context.Request.Body);
-    while (await reader.ReadNextSectionAsync(context.RequestAborted) is { } section)
+    try
     {
-        if (section.GetContentDispositionHeader() is not { } disposition || !disposition.IsFileDisposition())
+        while (await reader.ReadNextSectionAsync(context.RequestAborted) is { } section)
         {
-            continue;
-        }
+            if (section.GetContentDispositionHeader() is not { } disposition || !disposition.IsFileDisposition())
+            {
+                continue;
+            }
 
-        var name = HeaderUtilities.RemoveQuotes(
-            disposition.FileNameStar.HasValue ? disposition.FileNameStar : disposition.FileName).Value;
-        if (string.IsNullOrEmpty(name))
-        {
-            continue;
-        }
+            var name = HeaderUtilities.RemoveQuotes(
+                disposition.FileNameStar.HasValue ? disposition.FileNameStar : disposition.FileName).Value;
+            if (string.IsNullOrEmpty(name))
+            {
+                continue;
+            }
 
-        try
-        {
-            var file = await store.SaveAsync(name, section.Body, context.RequestAborted);
-            saved.Add(new { name = file.Name, url = file.Url });
-            events.Publish(EventFrom(context, "file-added", file.Name));
+            try
+            {
+                var file = await store.SaveAsync(name, section.Body, context.RequestAborted);
+                saved.Add(new { name = file.Name, url = file.Url });
+                events.Publish(EventFrom(context, "file-added", file.Name));
+            }
+            catch (UploadRejectedException ex)
+            {
+                rejected.Add(new { name, error = ex.Message });
+                failureStatus = ex.StatusCode;
+            }
         }
-        catch (UploadRejectedException ex)
-        {
-            rejected.Add(new { name, error = ex.Message });
-            failureStatus = ex.StatusCode;
-        }
+    }
+    catch (Exception ex) when (IsBrokenMultipart(ex))
+    {
+        return Results.BadRequest(new { error = "The upload was cut short or is not valid multipart/form-data.", saved, rejected });
     }
 
     if (saved.Count > 0)
@@ -212,9 +263,26 @@ writes.MapPost("/api/upload", async (HttpContext context, ShareStore store, Even
 
 writes.MapDelete("/api/files/{fileName}", (string fileName, HttpContext context, ShareStore store, EventHub events) =>
 {
-    if (!store.Delete(fileName))
+    try
     {
-        return Results.NotFound();
+        if (!store.Delete(fileName))
+        {
+            return Results.Json(
+                new { error = "This file is no longer in the share. Refresh the list." },
+                statusCode: StatusCodes.Status404NotFound);
+        }
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.Json(
+            new { error = "This file is protected and can't be deleted from here. Delete it on the PC instead." },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+    catch (IOException)
+    {
+        return Results.Json(
+            new { error = "This file is in use right now. Wait for downloads to finish or close it on the PC, then try again." },
+            statusCode: StatusCodes.Status409Conflict);
     }
 
     events.Publish(EventFrom(context, "file-removed", fileName));
@@ -247,9 +315,54 @@ writes.MapDelete("/api/texts/{id:int}", (int id, HttpContext context, TextBoard 
 });
 
 app.Lifetime.ApplicationStarted.Register(() =>
-    PrintStartupBanner(app.Urls, app.Services.GetRequiredService<ShareStore>()));
+{
+    // Read back from the server because port 0 means "pick one". An in-memory test server has no address at all.
+    var addresses = ((IApplicationBuilder)app).ServerFeatures.Get<IServerAddressesFeature>()?.Addresses;
+    if (addresses?.FirstOrDefault() is not { } address)
+    {
+        return;
+    }
 
-app.Run();
+    var listeningPort = BindingAddress.Parse(address).Port;
+    PrintStartupBanner(listeningPort, app.Services.GetRequiredService<ShareStore>());
+    if (openBrowser)
+    {
+        OpenBrowser($"http://localhost:{listeningPort}");
+    }
+});
+
+try
+{
+    app.Run();
+}
+catch (Exception ex) when (ex.InnerException is AddressInUseException
+    || ex is SocketException { SocketErrorCode: SocketError.AccessDenied })
+{
+    // Windows answers "access denied" for ports it has reserved, for example for Hyper-V.
+    Console.Error.WriteLine($"Port {port} is already in use, maybe by another WindowShare window, or reserved by Windows. Close the other program or choose another port, for example: --port {(port == 8080 ? 5000 : 8080)}");
+    Environment.ExitCode = 1;
+}
+
+// A mistyped flag should read as one plain line, not a stack trace.
+T Setting<T>(string key, T fallback, Predicate<T>? isValid = null)
+{
+    try
+    {
+        var value = config.GetValue(key, fallback)!;
+        if (isValid is null || isValid(value))
+        {
+            return value;
+        }
+    }
+    catch (InvalidOperationException)
+    {
+        // Not even the right type.
+    }
+
+    Console.Error.WriteLine($"\"{config[key]}\" is not a valid value for --{key}. Example: --{key}={fallback}");
+    Environment.Exit(1);
+    throw new UnreachableException();
+}
 
 static long GigabytesToBytes(double gigabytes) => (long)(gigabytes * 1024 * 1024 * 1024);
 
@@ -265,6 +378,12 @@ static string GetShareFolder(IConfiguration configuration)
     return folder;
 }
 
+// Only a name can be rebound, so an IP address is always fine. Browsers never send an empty Host.
+static bool IsTrustedHost(HostString host, string[] allowedHosts) =>
+    !host.HasValue
+    || IPAddress.TryParse(host.Host, out _)
+    || allowedHosts.Contains(host.Host, StringComparer.OrdinalIgnoreCase);
+
 static bool IsWrite(HttpRequest request) =>
     !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method) && !HttpMethods.IsOptions(request.Method);
 
@@ -278,6 +397,10 @@ static bool IsTrustedOrigin(HttpRequest request, string[] allowedOrigins)
         || (Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
             uri.Authority.Equals(request.Host.Value, StringComparison.OrdinalIgnoreCase));
 }
+
+// The reader reports a missing end as a plain IOException. Only its text tells it from a failing disk.
+static bool IsBrokenMultipart(Exception ex) =>
+    ex is InvalidDataException || (ex is IOException && ex.Message.StartsWith("Unexpected end of Stream", StringComparison.Ordinal));
 
 static string ClientAddress(HttpContext context)
 {
@@ -296,10 +419,20 @@ static string DeviceName(HttpContext context)
 static ShareEvent EventFrom(HttpContext context, string kind, string? name = null) =>
     new(kind, name, DeviceName(context), context.Request.Headers["X-Client-Id"].FirstOrDefault());
 
-static void PrintStartupBanner(ICollection<string> urls, ShareStore store)
+static void OpenBrowser(string url)
 {
-    var port = new Uri(urls.First().Replace("*", "localhost").Replace("+", "localhost")).Port;
+    try
+    {
+        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Could not open the browser ({ex.Message}). Open {url} yourself.");
+    }
+}
 
+static void PrintStartupBanner(int port, ShareStore store)
+{
     Console.WriteLine();
     Console.WriteLine("WindowShare is running.");
     Console.WriteLine($"Shared folder: {store.RootFolder}");

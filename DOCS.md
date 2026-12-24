@@ -1,176 +1,119 @@
-# WindowShare — Documentation
+# WindowShare for developers
 
-WindowShare is a small ASP.NET Core app that turns a Windows PC into a LAN file-sharing
-hub. Run it once, and any device on the same network — a phone, another computer, a
-script, another app — can upload and download files through a plain browser or a plain
-HTTP call. No client install, no account, no cloud.
-
-## Contents
-
-- [How it works](#how-it-works)
-- [Running it](#running-it)
-- [Configuration](#configuration)
-- [Web UI](#web-ui)
-- [HTTP API](#http-api)
-- [Project layout](#project-layout)
-- [Security notes](#security-notes)
-- [Troubleshooting](#troubleshooting)
-
-## How it works
-
-WindowShare is a single ASP.NET Core minimal-API project (`WindowShare.Web`) hosted by
-Kestrel. On startup it:
-
-1. Picks a folder on disk to hold shared files (`ShareStore`) — created if missing.
-2. Binds Kestrel to `0.0.0.0` (all network interfaces), not just `localhost`, so other
-   devices on the LAN can reach it.
-3. Serves a small static web UI (`wwwroot/`) for browsing, uploading, and downloading
-   files.
-4. Exposes a plain JSON/HTTP API (see below) so other programs can use it without a
-   browser.
-5. Prints every usable address (localhost + each LAN IPv4 address) to the console, so
-   you know what to open on other devices.
-
-There's no database — the folder on disk *is* the state. `ShareStore` lists, saves,
-resolves, and deletes files in that one folder, reducing every requested name to a bare,
-valid file name before touching disk.
-
-An upload is written to a hidden-from-the-list `.uploading` subfolder and moved into place
-only when complete, so nobody can download half a file. Interrupted uploads are removed.
-
-Shared texts are kept in memory only: the latest 50, gone when the app stops.
-
-## Running it
-
-```powershell
-dotnet run --project src/WindowShare.Web
-```
-
-or double-click [start.bat](start.bat), which builds, runs, quiets per-request log
-noise so the startup banner stays visible, and opens your browser to it automatically.
-
-The console prints something like:
-
-```
-Open one of these addresses on any device on this network:
-  http://localhost:5000   (this PC only)
-  http://192.168.1.23:5000
-```
-
-Open a `192.168.x.x` address from another device on the same Wi-Fi/router.
-
-## Configuration
-
-Passed as command-line arguments to the app (after `-- ` when using `dotnet run`):
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| `--port <n>` | `5000` | TCP port to listen on |
-| `--folder <path>` | `Documents\WindowShare` | Folder holding shared files |
-| `--max-upload-gb <n>` | `10` | Largest single upload |
-| `--min-free-gb <n>` | `1` | Refuse uploads that would leave less free disk space than this |
-| `--rate-limit <n>` | `300` | Uploads, deletes and shared texts allowed per device per minute |
-| `--blocked-extensions <list>` | `.exe,.msi,.bat,.cmd,.com,.scr,.pif,.ps1,.vbs,.vbe,.wsf,.hta,.lnk,.reg` | File types that can't be uploaded. Pass `""` to allow everything |
-| `--cors-origins <list>` | none | Other websites whose pages may call the API, e.g. `http://192.168.1.50:3000`. `*` allows any site |
-
-Example:
-
-```powershell
-dotnet run --project src/WindowShare.Web -- --port 8080 --folder "D:\Shared"
-```
-
-## Web UI
-
-`wwwroot/index.html` + `app.js` + `styles.css` — a single page, no build step, no
-framework:
-
-- Drag-and-drop (or click to browse) to upload; shows live progress.
-- Shares text and links as well as files, with a copy button.
-- Lists shared files, sorted by newest, name or largest.
-- Shows a QR code for the selected address, so a phone can open the page by scanning it.
-- Shows a message when another device shares or deletes something, using live events.
+How to run and use the app is in the [README](README.md), including every command-line
+flag. This page covers the HTTP API and the code.
 
 ## HTTP API
 
-Scripts, command-line tools and desktop or server programs can call the API directly.
-Web pages served from another address are refused unless you list them in
-`--cors-origins`, so a random website can't upload or delete files through a visitor's
-browser.
+Plain HTTP, no authentication. File names in a URL must be percent-encoded. Replace the
+address in the examples with the one your PC prints.
 
-| Action | Request | Response |
+| Action | Request | Success |
 | --- | --- | --- |
-| List files | `GET /api/files` | `[{ "name", "size", "modifiedUtc", "url" }, ...]` |
-| Download a file | `GET /download/{fileName}` | File bytes, `Content-Disposition: attachment` |
-| Upload (raw body) | `PUT /api/upload/{fileName}` with the file bytes as the body | `{ "name", "url" }` |
-| Upload (multipart) | `POST /api/upload` with one or more `file` form fields | `{ "saved": [{ "name", "url" }], "rejected": [{ "name", "error" }] }` |
-| Delete a file | `DELETE /api/files/{fileName}` | `200` or `404` |
-| List shared texts | `GET /api/texts` | `[{ "id", "text", "from", "sharedUtc" }, ...]` |
-| Share a text | `POST /api/texts` with `{ "text": "..." }` | The new entry |
-| Delete a text | `DELETE /api/texts/{id}` | `200` or `404` |
-| Host, addresses and limits | `GET /api/info` | `{ "hostName", "port", "addresses", "maxUploadBytes", "availableBytes", "blockedExtensions" }` |
-| Live activity | `GET /api/events` | Server-sent events: `{ "kind", "name", "from", "clientId" }` |
+| List files | `GET /api/files` | `[{ name, size, modifiedUtc, url }]`, newest first |
+| Download | `GET /download/{fileName}` | The bytes, as an attachment. `Range` is supported (`206`), so downloads can resume |
+| Upload one file | `PUT /api/upload/{fileName}`, the bytes as the body | `{ name, url }` |
+| Upload several files | `POST /api/upload`, `multipart/form-data` with one or more file parts | `{ saved: [{ name, url }], rejected: [{ name, error }] }` |
+| Delete a file | `DELETE /api/files/{fileName}` | `200`, no body |
+| List texts | `GET /api/texts` | `[{ id, text, from, sharedUtc }]`, newest first |
+| Share a text | `POST /api/texts` with JSON `{ "text": "..." }`, up to 100,000 characters | `{ id, text, from, sharedUtc }` |
+| Delete a text | `DELETE /api/texts/{id}` | `200`, no body |
+| About the host | `GET /api/info` | `{ hostName, port, addresses, maxUploadBytes, availableBytes, blockedExtensions }` |
+| QR code | `GET /api/qr/{address}`, one of `addresses` above | A PNG that opens that address |
+| Live activity | `GET /api/events` | A server-sent event stream, see below |
 
-Failed requests answer with `{ "error": "..." }`: `403` request from another website,
-`413` too large, `415` blocked file type, `429` too many changes (see `Retry-After`),
-`507` not enough disk space.
-
-`PUT /api/upload/{fileName}` is the simplest path for scripts and other programs — no
-multipart encoding needed, just stream the bytes:
+```bash
+curl -T report.pdf http://192.168.1.23:5000/api/upload/report.pdf
+curl -O http://192.168.1.23:5000/download/report.pdf
+curl -X DELETE http://192.168.1.23:5000/api/files/report.pdf
+```
 
 ```powershell
 Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5000/api/upload/report.pdf" -InFile "C:\report.pdf"
 ```
 
-```bash
-curl -T report.pdf http://192.168.1.23:5000/api/upload/report.pdf
-curl -O http://192.168.1.23:5000/download/report.pdf
+### Uploads
+
+- **Use the `name` in the response.** It can differ from the one you sent: an existing file
+  is never overwritten (the new one becomes `report (1).pdf`), characters Windows can't
+  store become `_`, and names that are too long are shortened with the extension kept.
+- A file appears in the share only once it has arrived completely.
+- The multipart form answers `200` when at least one file was saved, so check `rejected`.
+  When none was, the status is that of the last refusal, with `error` next to the two lists.
+  A form that is cut short or malformed answers `400`; `saved` lists the files that arrived before that.
+- `availableBytes` is what can still be uploaded, after the reserve set by `--min-free-gb`.
+  It is `null` when the shared folder is on a network drive.
+
+### Errors
+
+A refusal has a JSON body, `{ "error": "..." }`, with a message that can be shown to a person.
+The body can be empty for a `404`, and for a text that was not sent as valid JSON (`400`, `415`).
+
+| Status | When |
+| --- | --- |
+| `400` | The body is not what the endpoint expects |
+| `403` | The request came from another website or through a host name that isn't allowed, or the file to delete is protected |
+| `404` | No such file, text or address |
+| `409` | The file to delete is in use |
+| `413` | The upload is larger than `--max-upload-gb` |
+| `415` | The file type is on the blocked list, or a text was not sent as `application/json` |
+| `429` | Over `--rate-limit`. `Retry-After` says how many seconds to wait |
+| `507` | Not enough free disk space on the host |
+
+For `413`, `415` and `507` the server can answer before it has read the whole body, which some
+clients report as a broken connection. Check the limits in `/api/info` before a large upload.
+
+### Browser apps on other websites
+
+CORS is closed by default, and a write (anything but `GET`, `HEAD` or `OPTIONS`) whose `Origin`
+header names another site gets `403`. To let a web app in, start with
+`--cors-origins https://app.example.com`. Scripts and command-line programs send no `Origin`
+and need nothing.
+
+Every request must also use a known `Host`: an IP address, `localhost`, the computer name,
+`<computer name>.local`, or a name given with `--allowed-hosts`. This stops a hostile website
+from pointing its own domain at the PC and passing as the share.
+
+### Live activity
+
+`/api/events` sends one JSON object per message: `{ kind, name, from, clientId }`.
+
+- `kind` is `connected` (first message on every connection), `file-added`, `file-removed`,
+  `text-added` or `text-removed`.
+- `name` is the file name, `from` the address of the device, or the computer name for the host
+  itself.
+- `clientId` repeats the `X-Client-Id` header of the request that caused the event. Send a
+  random value with your writes to recognise your own events.
+
+Files the host copies straight into the folder raise no event.
+
+## The code
+
+```
+start.bat                    Runs the published exe if it is next to it, otherwise the source
+publish.ps1                  Makes dist\WindowShare and dist\WindowShare-win-x64.zip
+src/WindowShare.Web/
+  Program.cs                 Startup, request checks and all endpoints
+  ShareStore.cs              The shared folder: names, saving, disk space, deleting
+  TextBoard.cs               Shared texts, the last 50, in memory only
+  EventHub.cs                Sends live activity to every open page
+  wwwroot/                   The web page, plain HTML, CSS and JavaScript with no build step
+tests/WindowShare.Tests/     xunit tests
 ```
 
-A name collision is never overwritten — `ShareStore` appends `" (1)"`, `" (2)"`, etc.
-to the file name until it finds one that doesn't exist yet, and returns the actual
-saved name in the response.
+There is no database: the folder is the state. It is kept small on purpose, so prefer adding
+to these files over adding layers.
 
-## Project layout
+Uploads are written to `.uploading` inside the shared folder and renamed into place when
+complete. It has to be on the same drive for the rename to be atomic. Leftovers are deleted at
+startup.
 
-```
-windowShare/
-├── start.bat                     One-click build + run + open browser
-├── windowShare.slnx              Solution file
-└── src/WindowShare.Web/
-    ├── Program.cs                 Startup, settings, request checks, API endpoints
-    ├── ShareStore.cs              Files on disk: safe names, limits, atomic saves
-    ├── TextBoard.cs               Shared texts, in memory
-    ├── EventHub.cs                Live activity for connected browsers
-    ├── WindowShare.Web.csproj
-    └── wwwroot/                   Static web UI (index.html, app.js, styles.css)
+```powershell
+dotnet run --project src/WindowShare.Web -- --urls http://127.0.0.1:5000 --folder C:\Temp\share
+dotnet test windowShare.slnx
 ```
 
-## Security notes
+`--urls` replaces `--port`. Listening on `127.0.0.1` only avoids the firewall question while
+developing.
 
-- No authentication. Anyone who can reach the PC on the network can list, download,
-  upload, and delete files. Only run this on a network you trust (home, a closed
-  office LAN).
-- Files are stored unencrypted on disk, exactly as uploaded.
-- Traffic is plain HTTP, so others on the same network could read it in transit.
-- Uploads are capped in size and rate, and stop before the disk fills up.
-- Program and script files can't be uploaded by default. This doesn't scan content, so
-  still be careful with what you open. Files you put in the folder yourself aren't checked.
-- Web pages from other sites can't change the share unless you allow them.
-
-## Troubleshooting
-
-**An upload is refused**
-The message says why: too large (`--max-upload-gb`), blocked type
-(`--blocked-extensions`), or not enough disk space (`--min-free-gb`).
-
-**Another device can't reach the LAN address**
-- Windows Firewall may be blocking it on first run — allow the app for *Private*
-  networks when prompted.
-- Confirm both devices are on the same Wi-Fi network/router (not, say, one on 5 GHz
-  guest Wi-Fi and the other on the main network).
-- The console only prints *up*, non-loopback IPv4 addresses; if none show up, check
-  `ipconfig` for the PC's actual LAN IP.
-
-**Can't rebuild — file is locked**
-A running instance (yours, in another terminal, or `start.bat`'s window) has the
-`.exe`/`.dll` open. Stop it (close the window or Ctrl+C) before rebuilding.
+If a build fails because a file is locked, WindowShare is still running. Close its window first.

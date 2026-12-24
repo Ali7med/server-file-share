@@ -10,6 +10,8 @@ sealed class UploadRejectedException(int statusCode, string message) : Exception
 sealed class ShareStore
 {
     private const int BufferSize = 128 * 1024;
+    private const int MaxNameLength = 255; // NTFS limit, in UTF-16 units
+    private const int MaxExtensionLength = 32;
     private const long SpaceCheckInterval = 64L * 1024 * 1024;
 
     private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
@@ -95,9 +97,22 @@ sealed class ShareStore
         }
     }
 
+    /// <summary>Finds a file by its exact name: the host may have put names in the folder that uploads never get.</summary>
     public string? ResolveForDownload(string fileName)
     {
-        var path = Path.Combine(RootFolder, SafeName(fileName));
+        var name = Path.GetFileName(fileName);
+        if (name.AsSpan().ContainsAny(Path.GetInvalidFileNameChars()) || IsReserved(name))
+        {
+            return null;
+        }
+
+        var path = Path.Combine(RootFolder, name);
+        if (name.EndsWith('.') || name.EndsWith(' '))
+        {
+            // Windows would drop the ending and open a different file, unless the path has this prefix.
+            path = path.StartsWith(@"\\") ? $@"\\?\UNC\{path[2..]}" : $@"\\?\{path}";
+        }
+
         return File.Exists(path) ? path : null;
     }
 
@@ -139,12 +154,9 @@ sealed class ShareStore
 
     private string MoveIntoShare(string partialPath, string fileName)
     {
-        var baseName = Path.GetFileNameWithoutExtension(fileName);
-        var extension = Path.GetExtension(fileName);
-
         for (var i = 0; ; i++)
         {
-            var candidate = Path.Combine(RootFolder, i == 0 ? fileName : $"{baseName} ({i}){extension}");
+            var candidate = Path.Combine(RootFolder, i == 0 ? fileName : FitName(fileName, $" ({i})"));
             if (Path.Exists(candidate))
             {
                 continue;
@@ -188,11 +200,34 @@ sealed class ShareStore
         // Windows drops trailing dots and spaces, so "setup.exe." would otherwise dodge the extension check.
         name = name.TrimEnd('.', ' ');
 
-        if (string.IsNullOrWhiteSpace(name))
+        // Shortening can leave a new ending to trim, and even a reserved name: "NUL", 300 spaces, "x".
+        name = FitName(name).TrimEnd('.', ' ');
+        if (IsReserved(name))
         {
-            return Guid.NewGuid().ToString("N");
+            name = FitName($"_{name}").TrimEnd('.', ' ');
         }
 
-        return ReservedNames.Contains(name.Split('.')[0]) ? $"_{name}" : name;
+        return string.IsNullOrWhiteSpace(name) ? Guid.NewGuid().ToString("N") : name;
+    }
+
+    private static bool IsReserved(string name) => ReservedNames.Contains(name.Split('.')[0].TrimEnd(' '));
+
+    /// <summary>Puts the suffix before the extension and shortens the rest until the whole name fits.</summary>
+    private static string FitName(string name, string suffix = "")
+    {
+        var extension = Path.GetExtension(name);
+        if (extension.Length > MaxExtensionLength)
+        {
+            extension = ""; // Just a long name with a dot in it.
+        }
+
+        var baseName = name[..^extension.Length];
+        var room = MaxNameLength - suffix.Length - extension.Length;
+        if (baseName.Length > room)
+        {
+            baseName = baseName[..(char.IsHighSurrogate(baseName[room - 1]) ? room - 1 : room)];
+        }
+
+        return $"{baseName}{suffix}{extension}";
     }
 }

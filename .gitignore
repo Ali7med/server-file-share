@@ -3,6 +3,9 @@ bin/
 obj/
 *.user
 
+## Output of publish.ps1
+dist/
+
 ## Rider / VS
 .vs/
 .idea/
