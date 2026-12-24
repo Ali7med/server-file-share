@@ -3,142 +3,59 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WindowShare — Documentation</title>
+  <title>WindowShare Help</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="frame frame--docs">
     <header class="frame__header">
-      <a href="index.html" class="back-link">&larr; WindowShare</a>
+      <a href="index.html" class="back-link">&larr; Back to the files</a>
       <div class="frame__title">
-        <h1>Documentation</h1>
+        <h1>Help</h1>
       </div>
-      <p class="frame__subtitle">How the app works, its API, and what to do when something's off.</p>
     </header>
 
-    <div class="docs-body">
-      <nav class="docs-nav">
-        <a href="#how-it-works">How it works</a>
-        <a href="#running-it">Running it</a>
-        <a href="#configuration">Configuration</a>
-        <a href="#web-ui">Web UI</a>
-        <a href="#api">HTTP API</a>
-        <a href="#layout">Project layout</a>
-        <a href="#security">Security notes</a>
-        <a href="#troubleshooting">Troubleshooting</a>
-      </nav>
+    <main class="docs-content">
+      <section>
+        <h2>Connect another device</h2>
+        <ol>
+          <li>Connect it to the same Wi-Fi or network as the PC that runs WindowShare.</li>
+          <li>Scan the QR code on the main page with its camera, or type the address below the code into its browser. On a phone, tap <strong>Add device</strong> to see them.</li>
+        </ol>
+      </section>
 
-      <main class="docs-content">
-        <section id="how-it-works">
-          <h2>How it works</h2>
-          <p>
-            WindowShare is a single ASP.NET Core minimal-API project
-            (<code>WindowShare.Web</code>) hosted by Kestrel. On startup it:
-          </p>
-          <ol>
-            <li>Picks a folder on disk to hold shared files, creating it if missing.</li>
-            <li>Binds Kestrel to every network interface, not just <code>localhost</code>, so other devices on the LAN can reach it.</li>
-            <li>Serves the web UI you're reading this from.</li>
-            <li>Exposes a plain HTTP API so other programs can use it without a browser.</li>
-            <li>Prints every usable address to the console, so you know what to open on other devices.</li>
-          </ol>
-          <p>
-            There's no database — the folder on disk <em>is</em> the state. <code>ShareStore</code>
-            just lists, saves, resolves, and deletes files in that one folder, guarding against
-            path traversal by always stripping requested names down to their bare file name
-            before touching disk.
-          </p>
-        </section>
+      <section>
+        <h2>If the page does not open</h2>
+        <ul>
+          <li>Type the whole address, with <code>http://</code> at the start and the number after the colon.</li>
+          <li>Check the Wi-Fi name (guest Wi-Fi often blocks this), and turn off any VPN and mobile data.</li>
+          <li>If the main page has <strong>Other addresses</strong> under the QR code, try those.</li>
+          <li>On the PC, check that it is awake and WindowShare is still running. If Windows Firewall asked about it, it has to be allowed on private networks.</li>
+        </ul>
+      </section>
 
-        <section id="running-it">
-          <h2>Running it</h2>
-          <pre><code>dotnet run --project src/WindowShare.Web</code></pre>
-          <p>or double-click <code>start.bat</code>, which builds, runs, quiets per-request log noise so the startup banner stays visible, and opens your browser automatically.</p>
-          <p>The console prints something like:</p>
-          <pre><code>Open one of these addresses on any device on this network:
-  http://localhost:5050   (this PC only)
-  http://192.168.1.23:5050</code></pre>
-          <p>Open a <code>192.168.x.x</code> address from another device on the same Wi-Fi/router — or grab it straight from the home page's "This machine" panel.</p>
-        </section>
+      <section>
+        <h2>What happens to your files</h2>
+        <ul>
+          <li>They are saved in a folder on the PC and stay there until someone deletes them. Nothing goes to the internet.</li>
+          <li>Everyone on this network can see, download and delete everything here. Don't share anything private on a network you don't trust.</li>
+          <li>Deleting removes a file for everyone, and it can't be undone.</li>
+          <li>Sharing a file with a name that is already taken keeps both. The new one gets a number, like <code>photo (1).jpg</code>.</li>
+          <li>Shared text is never saved to the disk. Only the 50 newest are kept, until WindowShare is closed.</li>
+        </ul>
+      </section>
 
-        <section id="configuration">
-          <h2>Configuration</h2>
-          <p>Passed as command-line arguments (after <code>--</code> when using <code>dotnet run</code>):</p>
-          <table class="docs-table">
-            <thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
-            <tbody>
-              <tr><td><code>--port &lt;n&gt;</code></td><td>5050</td><td>TCP port to listen on</td></tr>
-              <tr><td><code>--folder &lt;path&gt;</code></td><td><code>Documents\WindowShare</code></td><td>Folder holding shared files</td></tr>
-            </tbody>
-          </table>
-          <pre><code>dotnet run --project src/WindowShare.Web -- --port 8080 --folder "D:\Shared"</code></pre>
-        </section>
+      <section>
+        <h2>Limits</h2>
+        <ul>
+          <li>One file can be up to 10 GB, unless the owner of the PC chose another limit.</li>
+          <li>Programs and scripts, such as <code>.exe</code> files, are refused. Put them in a <code>.zip</code> first.</li>
+          <li>Uploads stop when the PC is almost out of disk space.</li>
+        </ul>
+      </section>
 
-        <section id="web-ui">
-          <h2>Web UI</h2>
-          <p><code>wwwroot/index.html</code> + <code>app.js</code> + <code>styles.css</code> — a single page, no build step, no framework:</p>
-          <ul>
-            <li>Drag-and-drop (or click to browse) to upload, with live progress.</li>
-            <li>Lists shared files with size, modified time, a download link, and a delete button.</li>
-            <li>Shows this machine's name and every LAN address it's reachable on, with a one-click copy.</li>
-            <li>Polls the file list every 4 seconds so uploads from another device show up without a manual refresh.</li>
-          </ul>
-        </section>
-
-        <section id="api">
-          <h2>HTTP API</h2>
-          <p>CORS is open, so any program — a script, a CLI, a web app on another origin — can call these directly.</p>
-          <table class="docs-table">
-            <thead><tr><th>Action</th><th>Request</th><th>Response</th></tr></thead>
-            <tbody>
-              <tr><td>List files</td><td><code>GET /api/files</code></td><td><code>[{ name, size, modifiedUtc, url }, ...]</code></td></tr>
-              <tr><td>Download</td><td><code>GET /download/{fileName}</code></td><td>File bytes</td></tr>
-              <tr><td>Upload (raw)</td><td><code>PUT /api/upload/{fileName}</code>, bytes as the body</td><td><code>{ name, url }</code></td></tr>
-              <tr><td>Upload (multipart)</td><td><code>POST /api/upload</code>, one or more <code>file</code> fields</td><td><code>{ saved: [{ name, url }, ...] }</code></td></tr>
-              <tr><td>Delete</td><td><code>DELETE /api/files/{fileName}</code></td><td><code>200</code> or <code>404</code></td></tr>
-            </tbody>
-          </table>
-          <p><code>PUT /api/upload/{fileName}</code> is the simplest path for scripts — no multipart encoding needed:</p>
-          <pre><code>curl -T report.pdf http://192.168.1.23:5050/api/upload/report.pdf
-curl -O http://192.168.1.23:5050/download/report.pdf</code></pre>
-          <pre><code># PowerShell
-Invoke-RestMethod -Method Put -Uri "http://192.168.1.23:5050/api/upload/report.pdf" -InFile "C:\report.pdf"</code></pre>
-          <p>A name collision is never overwritten — the store appends <code>" (1)"</code>, <code>" (2)"</code>, etc. and returns the actual saved name.</p>
-        </section>
-
-        <section id="layout">
-          <h2>Project layout</h2>
-          <pre><code>windowShare/
-├── start.bat                     One-click build + run + open browser
-├── windowShare.slnx               Solution file
-└── src/WindowShare.Web/
-    ├── Program.cs                  Entire app: startup, ShareStore, API endpoints
-    ├── WindowShare.Web.csproj
-    └── wwwroot/                    index.html, app.js, styles.css, docs.html</code></pre>
-          <p>Everything lives in <code>Program.cs</code> on purpose — this is a small, single-purpose utility, not a layered application.</p>
-        </section>
-
-        <section id="security">
-          <h2>Security notes</h2>
-          <ul>
-            <li>No authentication — anyone who can reach the PC on the network can list, download, upload, and delete files. Only run this on a network you trust.</li>
-            <li>Files are stored unencrypted on disk, exactly as uploaded.</li>
-            <li>There's no per-file size limit and no quota.</li>
-          </ul>
-        </section>
-
-        <section id="troubleshooting">
-          <h2>Troubleshooting</h2>
-          <p><strong>Another device can't reach the LAN address</strong></p>
-          <ul>
-            <li>Windows Firewall may be blocking it on first run — allow the app for <em>Private</em> networks when prompted.</li>
-            <li>Confirm both devices are on the same Wi-Fi network/router.</li>
-          </ul>
-          <p><strong>Can't rebuild — file is locked</strong></p>
-          <p>A running instance has the <code>.exe</code>/<code>.dll</code> open. Stop it (close the window or Ctrl+C) before rebuilding.</p>
-        </section>
-      </main>
-    </div>
+      <p>Want to use this from a script or another program? See the <a href="https://github.com/Ali7med/server-file-share">project page</a>.</p>
+    </main>
   </div>
 </body>
 </html>

@@ -11,31 +11,35 @@ Windows host, LAN-trust by design.
 These aren't new capabilities — they're gaps the research surfaced in what's already
 shipped, and they're cheap to close:
 
-1. **Restrict CORS.** It's currently `AllowAnyOrigin`, which combined with no auth means
-   *any website* a LAN device's browser has open could script uploads/deletes against
-   WindowShare in the background (CSRF-style). The web UI is same-origin — CORS this open
-   isn't needed for it. Scope it down (or drop it, keeping it only for the documented raw
-   API use case with a conscious opt-in).
-2. **Atomic writes.** Uploads should write to a temp file and rename into place on
-   completion, not stream directly to the final name — otherwise a concurrent download
-   can fetch a half-written file. Worth verifying/fixing in `ShareStore.SaveAsync`.
-3. **A sane upload cap + disk-space check.** The unlimited body size (added to fix the
-   30 MB default) should pair with a configurable ceiling and a "stop accepting uploads
+1. **Restrict CORS and check the origin of writes.** (Shipped) It was `AllowAnyOrigin`,
+   which combined with no auth meant *any website* a LAN device's browser had open could
+   script uploads/deletes against WindowShare in the background (CSRF-style) and read the
+   files. The web UI is same-origin, so CORS is now closed unless opted in with
+   `--cors-origins`. Closing it only hides responses and blocks preflighted requests: a
+   cross-site form POST still reaches the server, so writes from another `Origin` are also
+   refused.
+2. **Atomic writes.** (Shipped) Uploads now write to a temp file and are renamed into place
+   on completion, instead of streaming directly to the final name. A concurrent download was
+   never the problem, it got an error because the file was locked. The real damage was an
+   interrupted `PUT`, which left a truncated file behind that looked complete.
+3. **A sane upload cap + disk-space check.** (Shipped) The unlimited body size (added to
+   fix the 30 MB default) should pair with a configurable ceiling and a "stop accepting uploads
    past N GB free" check — right now one bad upload can fill the host's disk.
-4. **Basic rate limiting.** ASP.NET Core's built-in rate-limiting middleware, a fixed
-   window per IP — a few lines, blocks accidental or deliberate flooding.
+4. **Basic rate limiting.** (Shipped) ASP.NET Core's built-in rate-limiting middleware, a
+   fixed window per IP — a few lines, blocks accidental or deliberate flooding.
 
 ## Tier 1 — Quick wins (low effort, clearly worth it)
 
-- **Sort the file list** (name/date/size) — almost free, already have the data.
-- **QR code for the LAN URL** at startup/on the home page — trivial, meaningfully lowers
-  friction for "scan to open on your phone."
-- **Clipboard/text sharing** — a textbox that shares a text snippet the same way a file
-  does. Loved in PairDrop/LocalSend, very low effort here.
+- **Sort the file list** (name/date/size) (Shipped) — almost free, already have the data.
+- **QR code for the LAN URL** at startup/on the home page (Shipped, on the home page) —
+  trivial, meaningfully lowers friction for "scan to open on your phone."
+- **Clipboard/text sharing** (Shipped) — a textbox that shares a text snippet the same
+  way a file does. Loved in PairDrop/LocalSend, very low effort here.
 - **Upload/download toast notifications** across connected browsers (who uploaded what,
-  just now) — a small SSE/WebSocket push, no accounts needed to show it.
-- **Extension blocklist** for obviously dangerous files (`.exe`, `.bat`, `.ps1`, etc.) —
-  cheap defense since downloaders trust the share blindly.
+  just now) (Shipped, for everything except downloads) — a small SSE/WebSocket push, no
+  accounts needed to show it.
+- **Extension blocklist** for obviously dangerous files (`.exe`, `.bat`, `.ps1`, etc.)
+  (Shipped) — cheap defense since downloaders trust the share blindly.
 
 ## Tier 2 — Medium effort, good value
 
