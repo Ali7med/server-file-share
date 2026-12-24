@@ -12,37 +12,33 @@
       <div class="frame__title">
         <span id="statusDot" class="status-dot" title="Connecting"></span>
         <h1>WindowShare</h1>
+        <nav class="frame__links">
+          <a href="#machine" id="addDeviceLink" class="quiet-link quiet-link--narrow">Add device</a>
+          <a href="docs.html" class="quiet-link">Help</a>
+        </nav>
       </div>
       <p class="frame__subtitle">A drop point on your network — no account, no cloud.</p>
     </header>
 
     <div class="frame__body">
-      <aside class="machine">
-        <div class="machine__row">
-          <span class="machine__label">This machine</span>
-          <span id="hostName" class="machine__value">—</span>
-        </div>
-
-        <div class="machine__row">
-          <span class="machine__label">Open from another device</span>
-          <div id="addressList" class="address-list"></div>
-        </div>
-
-        <img id="qrCode" class="machine__qr" alt="" hidden />
-
-        <button type="button" id="copyButton" class="ghost-button">Copy link</button>
-        <a href="docs.html" class="ghost-button ghost-button--link">Documentation</a>
-      </aside>
-
       <main class="main">
-        <section id="dropzone" class="dropzone">
+        <section>
           <input type="file" id="fileInput" multiple hidden />
-          <div class="dropzone__icon">&#8613;</div>
-          <p class="dropzone__text">Drag files here, or <button type="button" id="browseButton" class="link-button">browse</button></p>
-          <div id="uploadProgress" class="upload-progress" hidden>
-            <div class="upload-progress__bar"><div id="uploadProgressFill" class="upload-progress__fill"></div></div>
-            <span id="uploadProgressLabel"></span>
+          <div id="dropzone" class="dropzone">
+            <div class="dropzone__icon" aria-hidden="true">&#8613;</div>
+            <button type="button" id="browseButton" class="dropzone__button">Choose files</button>
+            <p class="dropzone__hint">or drop them anywhere on this page</p>
           </div>
+
+          <div id="uploads" hidden>
+            <div id="uploadsHeader" class="uploads__header">
+              <span id="uploadsSummary" class="uploads__summary"></span>
+              <button type="button" id="retryAllButton" class="ghost-button ghost-button--small">Retry all</button>
+              <button type="button" id="cancelAllButton" class="ghost-button ghost-button--small">Cancel all</button>
+            </div>
+            <ul id="uploadList" class="file-list uploads__list" aria-label="Uploads"></ul>
+          </div>
+          <p id="announcer" class="offscreen" role="status"></p>
         </section>
 
         <section>
@@ -68,9 +64,27 @@
             </label>
           </div>
           <ul id="fileList" class="file-list" hidden></ul>
-          <p id="emptyState" class="empty-state" hidden>Nothing shared yet — drop a file above.</p>
+          <p id="emptyState" class="empty-state" hidden>Nothing shared yet. Choose files above to start.</p>
         </section>
       </main>
+
+      <details id="machine" class="machine">
+        <summary>
+          <span id="connectionLabel">Connecting to</span> <span id="hostName" class="machine__host">this PC</span>
+          <span class="machine__hint">QR code and address for adding another device</span>
+        </summary>
+
+        <div class="machine__body">
+          <img id="qrCode" class="machine__qr" alt="" draggable="false" hidden />
+          <span id="primaryAddress" class="machine__address"></span>
+          <button type="button" id="copyButton" class="ghost-button">Copy link</button>
+
+          <details id="otherAddresses" class="machine__others" hidden>
+            <summary>Other addresses</summary>
+            <div id="addressList" class="address-list"></div>
+          </details>
+        </div>
+      </details>
     </div>
   </div>
 

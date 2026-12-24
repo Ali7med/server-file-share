@@ -3,8 +3,9 @@ const $ = (id) => document.getElementById(id);
 const dropzone = $("dropzone");
 const fileInput = $("fileInput");
 const fileList = $("fileList");
-const uploadProgress = $("uploadProgress");
-const addressList = $("addressList");
+const uploadList = $("uploadList");
+const machine = $("machine");
+const otherAddresses = $("otherAddresses");
 const copyButton = $("copyButton");
 const textForm = $("textForm");
 const textInput = $("textInput");
@@ -23,110 +24,318 @@ const sorters = {
 
 let files = [];
 let info = null;
-let isUploading = false;
 let primaryAddress = location.origin;
+$("primaryAddress").textContent = primaryAddress;
 
-/* Uploading files */
+/* Choosing files */
 
-$("browseButton").addEventListener("click", () => fileInput.click());
+// The button inside has no handler of its own: its click bubbles up, so the picker opens once.
+dropzone.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", () => {
-  uploadFiles([...fileInput.files]);
+  addFiles([...fileInput.files]);
   fileInput.value = "";
 });
 
+const isFileDrag = (event) => event.dataTransfer?.types.includes("Files");
+let dragTimer;
+
+function highlightDropzone(active) {
+  clearTimeout(dragTimer);
+  dropzone.classList.toggle("dropzone--active", active);
+}
+
+// dragover repeats for as long as the drag is over the page. Letting the highlight expire avoids
+// dragleave, which also fires on every child element and never fires for one that was just removed.
 ["dragenter", "dragover"].forEach((eventName) =>
-  dropzone.addEventListener(eventName, (event) => {
-    event.preventDefault();
-    dropzone.classList.add("dropzone--active");
+  window.addEventListener(eventName, (event) => {
+    if (isFileDrag(event)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      highlightDropzone(true);
+      dragTimer = setTimeout(highlightDropzone, 600, false);
+    }
   })
 );
 
-["dragleave", "drop"].forEach((eventName) =>
-  dropzone.addEventListener(eventName, (event) => {
+window.addEventListener("drop", (event) => {
+  if (!isFileDrag(event)) {
+    return;
+  }
+
+  event.preventDefault();
+  highlightDropzone(false);
+
+  const isFolder = [...event.dataTransfer.items]
+    .filter((item) => item.kind === "file")
+    .map((item) => item.webkitGetAsEntry?.()?.isDirectory);
+  if (isFolder.includes(true)) {
+    showToast("Folders can't be uploaded. Open the folder and drop the files inside it.", "error");
+  }
+  addFiles([...event.dataTransfer.files].filter((_, index) => !isFolder[index]));
+});
+
+/* Upload queue */
+
+const MAX_PAUSES = 5;
+
+// A job is checking, waiting, sending, paused or failed. Finished and cancelled ones leave the list.
+let jobs = [];
+let isSending = false;
+let batch = newBatch();
+
+$("retryAllButton").addEventListener("click", () => {
+  admit(jobs.filter(isFailed));
+  $("cancelAllButton").focus();
+});
+$("cancelAllButton").addEventListener("click", () => {
+  const pending = jobs.filter((job) => !isFailed(job));
+  (pending.length ? pending : jobs).forEach(removeJob);
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (!jobs.every(isFailed)) {
     event.preventDefault();
-    dropzone.classList.remove("dropzone--active");
-  })
-);
+    event.returnValue = "";
+  }
+});
 
-dropzone.addEventListener("drop", (event) => uploadFiles([...event.dataTransfer.files]));
+function newBatch() {
+  return { shared: 0, renamed: [], failed: new Set() };
+}
 
-async function uploadFiles(candidates) {
-  if (!candidates.length) {
+function isFailed(job) {
+  return job.state === "failed";
+}
+
+function addFiles(files) {
+  if (!files.length) {
     return;
   }
 
-  if (isUploading) {
-    showToast("Wait for the current upload to finish first.", "error");
-    return;
-  }
+  const added = files.map(createJob);
+  jobs.push(...added);
+  uploadList.append(...added.map((job) => job.row));
+  announce(`Uploading ${countFiles(files.length)}`);
+  admit(added);
+}
 
-  isUploading = true;
+function createJob(file) {
+  const job = { file };
+  // Retry hides itself, so hand its keyboard focus on.
+  job.retry = smallButton("Retry", () => {
+    admit([job]);
+    job.cancel.focus();
+  });
+  job.cancel = smallButton("Cancel", () => removeJob(job));
+  job.row = buildRow({ title: file.name, meta: "", actions: [job.retry, job.cancel] });
+  job.meta = job.row.querySelector(".file-row__meta");
+  job.bar = element("div", "progress");
+  job.fill = element("div", "progress__fill");
+  job.bar.append(job.fill);
+  job.meta.after(job.bar);
+  return job;
+}
+
+// The server enforces these limits too, but it can only refuse by cutting the connection mid-upload.
+async function admit(candidates) {
+  candidates.forEach((job) => {
+    batch.failed.delete(job);
+    setState(job, "checking", "Waiting");
+  });
   await loadInfo();
-  const accepted = candidates.filter(isAllowedType);
-  if (!accepted.length || !fitsLimits(accepted)) {
-    isUploading = false;
+
+  // What the server has already received is no longer part of availableBytes.
+  const queuedBytes = jobs
+    .filter((job) => job.state === "waiting" || job.state === "sending" || job.state === "paused")
+    .reduce((sum, job) => sum + job.file.size - (job.state === "sending" ? job.sent : 0), 0);
+  let room = (info?.availableBytes ?? Infinity) - queuedBytes;
+
+  for (const job of candidates.filter((job) => jobs.includes(job))) {
+    const problem = findProblem(job.file, room);
+    if (problem) {
+      failJob(job, problem);
+    } else {
+      room -= job.file.size;
+      setState(job, "waiting", "Waiting");
+    }
+  }
+
+  runQueue();
+}
+
+function findProblem(file, room) {
+  const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+  if (info?.blockedExtensions.some((item) => item.toLowerCase() === extension)) {
+    return `${extension} files can't be uploaded to this share.`;
+  }
+  if (info && file.size > info.maxUploadBytes) {
+    return `This file is ${formatSize(file.size)}. The limit is ${formatSize(info.maxUploadBytes)} per file.`;
+  }
+  if (file.size > room) {
+    return `Not enough space: ${info.hostName} can take ${formatSize(Math.max(0, room))} more.`;
+  }
+  return null;
+}
+
+async function runQueue() {
+  if (isSending) {
     return;
   }
 
-  const formData = new FormData();
-  accepted.forEach((file) => formData.append("file", file));
+  isSending = true;
+  let job;
+  while ((job = jobs.find(({ state }) => state === "waiting"))) {
+    await uploadJob(job);
+  }
+  isSending = false;
 
-  const request = new XMLHttpRequest();
-  request.open("POST", "/api/upload");
-  request.setRequestHeader("X-Client-Id", clientId);
-  request.responseType = "json";
+  // Files still being checked start the queue again and finish the batch themselves.
+  if (!jobs.some(({ state }) => state === "checking")) {
+    reportBatch();
+  }
+}
 
-  setProgress(0);
-  uploadProgress.hidden = false;
-
-  request.upload.addEventListener("progress", (event) => {
-    if (event.lengthComputable) {
-      setProgress(Math.round((event.loaded / event.total) * 100));
-    }
-  });
-
-  request.addEventListener("loadend", () => {
-    isUploading = false;
-    uploadProgress.hidden = true;
-
-    const result = request.response;
-    (result?.rejected ?? []).forEach((item) => showToast(`${item.name}: ${item.error}`, "error"));
-    if (request.status !== 200 && !result?.rejected?.length) {
-      showToast(result?.error ?? "The upload was interrupted. Check the connection and try again.", "error");
+async function uploadJob(job) {
+  for (let pauses = 0; ; pauses++) {
+    const request = await sendFile(job);
+    if (!jobs.includes(job)) {
+      return;
     }
 
-    refreshFiles();
+    if (request.status === 200) {
+      batch.shared += 1;
+      const savedName = request.response?.name ?? job.file.name;
+      if (savedName !== job.file.name) {
+        batch.renamed.push(`${job.file.name} was saved as ${savedName}`);
+      }
+      removeJob(job);
+      refreshFiles();
+      return;
+    }
+
+    if (request.status !== 429 || pauses === MAX_PAUSES) {
+      const fallback = request.status
+        ? `The server refused this (${request.status}).`
+        : "The upload was interrupted. Check the connection and try again.";
+      failJob(job, request.response?.error ?? fallback);
+      return;
+    }
+
+    await pauseJob(job, Math.min(Number(request.getResponseHeader("Retry-After")) || 60, 300));
+    if (!jobs.includes(job)) {
+      return;
+    }
+  }
+}
+
+function sendFile(job) {
+  return new Promise((resolve) => {
+    const request = new XMLHttpRequest();
+    job.request = request;
+    request.open("PUT", `/api/upload/${encodeURIComponent(job.file.name)}`);
+    request.setRequestHeader("X-Client-Id", clientId);
+    request.responseType = "json";
+
+    setProgress(job, 0);
+    request.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) {
+        setProgress(job, event.loaded);
+      }
+    });
+    request.upload.addEventListener("load", () => {
+      setProgress(job, job.file.size);
+      setState(job, "sending", `100%, ${info?.hostName ?? "the server"} is finishing`);
+    });
+    request.addEventListener("loadend", () => resolve(request));
+    request.send(job.file);
   });
-
-  request.send(formData);
 }
 
-function isAllowedType(file) {
-  const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
-  const blocked = info?.blockedExtensions.some((item) => item.toLowerCase() === extension);
-  if (blocked) {
-    showToast(`${file.name}: ${extension} files can't be uploaded to this share.`, "error");
+async function pauseJob(job, seconds) {
+  const resumeAt = Date.now() + seconds * 1000;
+  announce(`Too many uploads at once. Continuing in ${seconds} seconds.`);
+
+  let left = seconds;
+  while (left > 0 && jobs.includes(job)) {
+    setState(job, "paused", `Too many uploads at once. Continues in ${left} s`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    left = Math.ceil((resumeAt - Date.now()) / 1000);
   }
-  return !blocked;
 }
 
-// The server enforces these too, but it can only refuse by cutting the connection mid-upload.
-function fitsLimits(accepted) {
-  const total = accepted.reduce((sum, file) => sum + file.size, 0);
-  if (info && total > info.maxUploadBytes) {
-    showToast(`That's ${formatSize(total)}. One upload can be at most ${formatSize(info.maxUploadBytes)}.`, "error");
-    return false;
-  }
-  if (info?.availableBytes != null && total > info.availableBytes) {
-    showToast(`Not enough space: ${info.hostName} can take ${formatSize(info.availableBytes)} more.`, "error");
-    return false;
-  }
-  return true;
+function setProgress(job, sent) {
+  job.sent = sent;
+  const percent = Math.floor((sent / (job.file.size || 1)) * 100);
+  job.fill.style.width = `${percent}%`;
+  setState(job, "sending", `${percent}% of ${formatSize(job.file.size)}`);
 }
 
-function setProgress(percent) {
-  $("uploadProgressFill").style.width = `${percent}%`;
-  $("uploadProgressLabel").textContent = `${percent}%`;
+function setState(job, state, text) {
+  job.state = state;
+  job.meta.textContent = text;
+  job.bar.hidden = state !== "sending";
+  job.retry.hidden = state !== "failed";
+  job.cancel.textContent = state === "failed" ? "Dismiss" : "Cancel";
+  job.row.classList.toggle("file-row--failed", state === "failed");
+  renderUploads();
+}
+
+function failJob(job, reason) {
+  job.error = reason;
+  batch.failed.add(job);
+  setState(job, "failed", reason);
+}
+
+function removeJob(job) {
+  jobs = jobs.filter((other) => other !== job);
+  batch.failed.delete(job);
+  job.request?.abort();
+
+  const focused = document.activeElement;
+  const hadFocus = $("uploads").contains(focused);
+  job.row.remove();
+  renderUploads();
+  if (hadFocus && !focused.offsetParent) { // Removed with its row, or hidden with the header.
+    (jobs[0]?.cancel ?? $("browseButton")).focus();
+  }
+}
+
+function renderUploads() {
+  const failed = jobs.filter(isFailed).length;
+  const pending = jobs.length - failed;
+  $("uploads").hidden = jobs.length === 0;
+  $("uploadsHeader").hidden = jobs.length < 2;
+  $("uploadsSummary").textContent = pending
+    ? `Uploading, ${countFiles(pending)} to go`
+    : `${countFiles(failed)} not shared`;
+  $("retryAllButton").hidden = failed < 2;
+  $("cancelAllButton").textContent = pending ? "Cancel all" : "Dismiss all";
+}
+
+function reportBatch() {
+  const { shared, renamed, failed } = batch;
+  batch = newBatch();
+  if (!shared && !failed.size) {
+    return;
+  }
+
+  const parts = [];
+  if (shared) {
+    parts.push(`${countFiles(shared)} shared`);
+  }
+  if (renamed.length) {
+    parts.push(renamed.length > 3 ? `${renamed.length} were saved under a new name` : renamed.join(". "));
+  }
+  if (failed.size) {
+    const [first] = failed;
+    parts.push(failed.size === 1 ? `${first.file.name} was not shared: ${first.error}` : `${countFiles(failed.size)} not shared`);
+  }
+  showToast(parts.join(". "), failed.size ? "error" : "info");
+}
+
+// For screen readers: the start and the pauses. Percentages stay silent and the end arrives as a toast.
+function announce(text) {
+  $("announcer").textContent = text;
 }
 
 /* File list */
@@ -140,19 +349,19 @@ sortSelect.addEventListener("change", () => {
   renderFiles();
 });
 
-async function refreshFiles() {
+const refreshFiles = coalesce(async () => {
   const latest = await getJson("/api/files");
   if (latest && (JSON.stringify(latest) !== JSON.stringify(files) || !latest.length)) {
     files = latest;
     renderFiles();
   }
-}
+});
 
 function renderFiles() {
-  $("fileCount").textContent = files.length ? `${files.length} file${files.length === 1 ? "" : "s"}` : "";
+  $("fileCount").textContent = files.length ? countFiles(files.length) : "";
   $("emptyState").hidden = files.length > 0;
   fileList.hidden = files.length === 0;
-  fileList.replaceChildren(...[...files].sort(sorters[sortSelect.value]).map(buildFileRow));
+  replaceRows(fileList, [...files].sort(sorters[sortSelect.value]).map(buildFileRow));
 }
 
 function buildFileRow(file) {
@@ -162,6 +371,7 @@ function buildFileRow(file) {
   download.setAttribute("aria-label", `Download ${file.name}`);
 
   return buildRow({
+    key: file.name,
     badge: extensionBadge(file.name),
     title: file.name,
     meta: `${formatSize(file.size)}, ${formatDate(file.modifiedUtc)}`,
@@ -199,22 +409,21 @@ textInput.addEventListener("keydown", (event) => {
   }
 });
 
-async function refreshTexts() {
+const refreshTexts = coalesce(async () => {
   const texts = await getJson("/api/texts");
   if (!texts) {
     return;
   }
 
   textList.hidden = texts.length === 0;
-  textList.replaceChildren(...texts.map(buildTextRow));
-}
+  replaceRows(textList, texts.map(buildTextRow));
+});
 
 function buildTextRow(entry) {
-  const copy = element("button", "ghost-button ghost-button--small", "Copy");
-  copy.type = "button";
-  copy.addEventListener("click", () => copyWithFeedback(copy, entry.text));
+  const copy = smallButton("Copy", () => copyWithFeedback(copy, entry.text));
 
   return buildRow({
+    key: entry.id,
     title: entry.text,
     meta: `${entry.from}, ${formatDate(entry.sharedUtc)}`,
     actions: [
@@ -229,6 +438,18 @@ function buildTextRow(entry) {
 
 /* This machine */
 
+const wideScreen = matchMedia("(min-width: 761px)");
+const matchScreen = () => (machine.open = wideScreen.matches);
+wideScreen.addEventListener("change", matchScreen);
+matchScreen();
+
+// Scrolling by hand keeps #machine out of the URL, where it would jump past the files on every reload.
+$("addDeviceLink").addEventListener("click", (event) => {
+  event.preventDefault();
+  machine.open = true;
+  machine.scrollIntoView();
+  machine.querySelector("summary").focus({ preventScroll: true });
+});
 copyButton.addEventListener("click", () => copyWithFeedback(copyButton, primaryAddress));
 
 async function loadInfo() {
@@ -242,15 +463,6 @@ async function showMachine() {
   }
 
   $("hostName").textContent = info.hostName;
-  addressList.replaceChildren(
-    ...info.addresses.map((address) => {
-      const button = element("button", "address-list__item", `http://${address}:${info.port}`);
-      button.type = "button";
-      button.dataset.address = address;
-      button.addEventListener("click", () => selectAddress(address));
-      return button;
-    })
-  );
 
   // The address this page was opened with is known to work, so prefer it over a guess.
   const best = info.addresses.includes(location.hostname) ? location.hostname : info.addresses[0];
@@ -261,9 +473,22 @@ async function showMachine() {
 
 function selectAddress(address) {
   primaryAddress = `http://${address}:${info.port}`;
-  for (const item of addressList.children) {
-    item.setAttribute("aria-pressed", item.dataset.address === address);
-  }
+  $("primaryAddress").textContent = primaryAddress;
+
+  const others = info.addresses.filter((other) => other !== address);
+  otherAddresses.hidden = others.length === 0;
+  otherAddresses.open = false;
+  $("addressList").replaceChildren(
+    ...others.map((other) => {
+      const button = element("button", "address-list__item", `http://${other}:${info.port}`);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        selectAddress(other);
+        otherAddresses.querySelector("summary").focus();
+      });
+      return button;
+    })
+  );
 
   const qrCode = $("qrCode");
   qrCode.src = `/api/qr/${address}`;
@@ -281,6 +506,7 @@ function listenForActivity() {
     if (activity.kind === "connected") {
       statusDot.classList.add("status-dot--online");
       statusDot.title = "Connected";
+      $("connectionLabel").textContent = "Connected to";
       refreshFiles();
       refreshTexts();
       return;
@@ -288,12 +514,20 @@ function listenForActivity() {
 
     activity.kind.startsWith("text") ? refreshTexts() : refreshFiles();
 
+    if (activity.clientId === clientId) {
+      return;
+    }
+
+    if (activity.kind === "file-added") {
+      noteSharedFile(activity);
+      return;
+    }
+
     const messages = {
-      "file-added": `${activity.from} shared ${activity.name}`,
       "file-removed": `${activity.from} deleted ${activity.name}`,
       "text-added": `${activity.from} shared some text`,
     };
-    if (activity.clientId !== clientId && messages[activity.kind]) {
+    if (messages[activity.kind]) {
       showToast(messages[activity.kind]);
     }
   });
@@ -301,7 +535,24 @@ function listenForActivity() {
   events.addEventListener("error", () => {
     statusDot.classList.remove("status-dot--online");
     statusDot.title = "Disconnected, trying again";
+    $("connectionLabel").textContent = "Reconnecting to";
   });
+}
+
+// One toast per device: it waits for a pause between files and, while still visible, keeps counting.
+const bursts = new Map();
+
+function noteSharedFile({ from, name }) {
+  const burst = bursts.get(from) ?? { count: 0 };
+  bursts.set(from, burst);
+  burst.count += 1;
+
+  clearTimeout(burst.timer);
+  burst.timer = setTimeout(() => {
+    burst.toast?.remove();
+    burst.toast = showToast(`${from} shared ${burst.count === 1 ? name : countFiles(burst.count)}`);
+    burst.timer = setTimeout(() => bursts.delete(from), 5000);
+  }, 1000);
 }
 
 function showToast(text, kind = "info") {
@@ -309,9 +560,29 @@ function showToast(text, kind = "info") {
   toast.dir = "auto";
   $("toasts").append(toast);
   setTimeout(() => toast.remove(), kind === "error" ? 9000 : 5000);
+  return toast;
 }
 
 /* Helpers */
+
+// Runs one refresh at a time and folds any calls made meanwhile into a single extra run.
+function coalesce(refresh) {
+  let running = false;
+  let again = false;
+  return async () => {
+    again = true;
+    if (running) {
+      return;
+    }
+
+    running = true;
+    while (again) {
+      again = false;
+      await refresh();
+    }
+    running = false;
+  };
+}
 
 async function getJson(url) {
   try {
@@ -377,8 +648,23 @@ function element(tag, className, text = "") {
   return node;
 }
 
-function buildRow({ badge, title, meta, actions }) {
+// Rebuilding a list drops keyboard focus, so give it back to the same row or the one that took its place.
+function replaceRows(list, rows) {
+  const oldRows = [...list.children];
+  const index = oldRows.findIndex((row) => row.contains(document.activeElement));
+  const controls = (row) => [...(row?.querySelectorAll("a, button") ?? [])];
+  const position = controls(oldRows[index]).indexOf(document.activeElement);
+
+  list.replaceChildren(...rows);
+  if (index >= 0) {
+    const row = rows.find((row) => row.dataset.key === oldRows[index].dataset.key) ?? rows[index] ?? rows.at(-1);
+    (controls(row)[position] ?? $("browseButton")).focus({ preventScroll: true });
+  }
+}
+
+function buildRow({ key, badge, title, meta, actions }) {
   const row = element("li", "file-row");
+  row.dataset.key = key;
   const details = element("div", "file-row__info");
   const name = element("div", "file-row__name", title);
   name.title = title;
@@ -395,6 +681,13 @@ function buildRow({ badge, title, meta, actions }) {
   return row;
 }
 
+function smallButton(label, onClick) {
+  const button = element("button", "ghost-button ghost-button--small", label);
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
 function removeButton(label, onClick) {
   const button = element("button", "icon-button icon-button--danger", "\u00d7");
   button.type = "button";
@@ -408,6 +701,10 @@ function extensionBadge(name) {
   const dotIndex = name.lastIndexOf(".");
   const extension = dotIndex >= 0 ? name.slice(dotIndex + 1) : "";
   return extension.slice(0, 4).toUpperCase() || "?";
+}
+
+function countFiles(count) {
+  return `${count} file${count === 1 ? "" : "s"}`;
 }
 
 function formatSize(bytes) {
